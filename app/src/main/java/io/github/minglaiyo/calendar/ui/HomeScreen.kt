@@ -42,6 +42,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -132,7 +133,11 @@ fun HomeScreen(viewModel: HomeViewModel = viewModel()) {
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        snackbarHost = {
+            SnackbarHost(snackbarHostState) { data ->
+                Snackbar(snackbarData = data, shape = RoundedCornerShape(16.dp))
+            }
+        },
         floatingActionButton = {
             FloatingActionButton(
                 onClick = {
@@ -219,7 +224,11 @@ private fun TopBar(
             IconButton(onClick = { menuOpen = true }) {
                 Icon(Icons.Filled.MoreVert, contentDescription = "更多")
             }
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            DropdownMenu(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false },
+                shape = RoundedCornerShape(16.dp),
+            ) {
                 DropdownMenuItem(
                     text = { Text("回今天") },
                     onClick = {
@@ -368,22 +377,25 @@ private fun DayCell(
     val dark = isSystemInDarkTheme()
     val festivalColor = if (dark) CalendarColors.festivalDark else CalendarColors.festival
 
+    val cellShape = RoundedCornerShape(14.dp)
     Column(
         modifier = modifier
             .height(66.dp)
             .alpha(if (inMonth) 1f else 0.35f)
-            .clickable(role = Role.Button) { onSelect(date) }
             .padding(horizontal = 2.dp, vertical = 2.dp)
+            // clip 必须在 clickable 之前：否则按压水波纹按整格矩形画，
+            // 选中日圆角框外会留一圈方形底色（真机截图 29 日）。
+            .clip(cellShape)
             .then(
                 if (isSelected) {
                     Modifier
-                        .clip(RoundedCornerShape(14.dp))
                         .background(
-                            if (dark) {
+                            color = if (dark) {
                                 CalendarColors.selectedFillDark
                             } else {
                                 CalendarColors.selectedFill
                             },
+                            shape = cellShape,
                         )
                         .border(
                             1.dp,
@@ -392,12 +404,13 @@ private fun DayCell(
                             } else {
                                 CalendarColors.selectedBorder
                             },
-                            RoundedCornerShape(14.dp),
+                            cellShape,
                         )
                 } else {
                     Modifier
                 },
-            ),
+            )
+            .clickable(role = Role.Button) { onSelect(date) },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -438,23 +451,30 @@ private fun DayCell(
 @Composable
 private fun CollapseHandle(collapsed: Boolean, onToggle: () -> Unit) {
     Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(
-                onClickLabel = if (collapsed) "展开月视图" else "折叠为周条",
-                role = Role.Button,
-                onClick = onToggle,
-            )
-            .padding(vertical = 6.dp),
+        modifier = Modifier.fillMaxWidth(),
         contentAlignment = Alignment.Center,
     ) {
+        // 点击区收成圆角胶囊，水波纹不再是整行矩形。
         Box(
             modifier = Modifier
-                .width(36.dp)
-                .height(4.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(MaterialTheme.colorScheme.outlineVariant),
-        )
+                .width(72.dp)
+                .height(24.dp)
+                .clip(RoundedCornerShape(percent = 50))
+                .clickable(
+                    onClickLabel = if (collapsed) "展开月视图" else "折叠为周条",
+                    role = Role.Button,
+                    onClick = onToggle,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(36.dp)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(percent = 50))
+                    .background(MaterialTheme.colorScheme.outlineVariant),
+            )
+        }
     }
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 }
@@ -492,7 +512,10 @@ private fun Agenda(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(vertical = 8.dp),
                         )
-                        Button(onClick = onRequestPermission) { Text("授权") }
+                        Button(
+                            onClick = onRequestPermission,
+                            shape = RoundedCornerShape(percent = 50),
+                        ) { Text("授权") }
                     }
                 }
             }

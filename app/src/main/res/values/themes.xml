@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 启动窗口底色与浅色主题背景一致；运行期由 Compose 主题接管。 -->
+    <color name="window_background">#FFFFFF</color>
+    <color name="ic_launcher_background">#9EC73D</color>
+
+    <style name="Theme.MotoCalendar" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/window_background</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+</resources>

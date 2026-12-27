@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 自绘日历页图标：白页 + 顶部装订环 + 日期点，不搬原包资产。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M28,32 h52 a6,6 0 0 1 6,6 v40 a6,6 0 0 1 -6,6 h-52 a6,6 0 0 1 -6,-6 v-40 a6,6 0 0 1 6,-6 z" />
+    <path
+        android:fillColor="#4E7A1F"
+        android:pathData="M22,38 a6,6 0 0 1 6,-6 h52 a6,6 0 0 1 6,6 v8 h-64 z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34,26 h5 v12 h-5 z M69,26 h5 v12 h-5 z" />
+    <path
+        android:fillColor="#9EC73D"
+        android:pathData="M32,56 h10 v8 h-10 z M49,56 h10 v8 h-10 z M66,56 h10 v8 h-10 z M32,69 h10 v8 h-10 z M49,69 h10 v8 h-10 z" />
+    <path
+        android:fillColor="#C62828"
+        android:pathData="M66,69 h10 v8 h-10 z" />
+</vector>

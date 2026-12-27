@@ -1,0 +1,143 @@
+package io.github.minglaiyo.calendar.ui
+
+import android.Manifest
+import android.app.Application
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import io.github.minglaiyo.calendar.data.CalendarEvent
+import io.github.minglaiyo.calendar.data.CalendarRepository
+import io.github.minglaiyo.calendar.domain.CalendarDates
+import java.time.LocalDate
+import java.time.YearMonth
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+data class HomeUiState(
+    val selectedDate: LocalDate = LocalDate.now(),
+    val visibleMonth: YearMonth = YearMonth.now(),
+    val collapsed: Boolean = false,
+    val permissionGranted: Boolean = false,
+    val eventsByDate: Map<LocalDate, List<CalendarEvent>> = emptyMap(),
+    val loading: Boolean = false,
+) {
+    val today: LocalDate get() = LocalDate.now()
+}
+
+/**
+ * 主界面状态：选中日 / 可见月 / 折叠周条 / 事件表。
+ * 联动规则（仿原版 AllInOne）：
+ * - 点月格或周条某天 → 选中日变，议程从该日往后列；
+ * - 左右滑月 → 可见月变，选中日平移到新月同日（月末钳制），议程跟随；
+ * - 折叠 → 月视图收成选中日所在周条，议程占满下方。
+ */
+class HomeViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val repository = CalendarRepository(application)
+
+    /**
+     * 月 pager 的页码原点（第 240 页对应的月份）。放在 ViewModel 里跨旋转稳定；
+     * 若在 Composable 里 remember，旋转后原点重置为当月，
+     * pager 页码与可见月会对不上、把用户甩回当月。
+     */
+    val baseMonth: YearMonth = YearMonth.now()
+
+    private var refreshJob: Job? = null
+
+    private val _uiState = MutableStateFlow(
+        HomeUiState(
+            visibleMonth = baseMonth,
+            permissionGranted = ContextCompat.checkSelfPermission(
+                application,
+                Manifest.permission.READ_CALENDAR,
+            ) == PackageManager.PERMISSION_GRANTED,
+        ),
+    )
+    val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
+
+    init {
+        refresh()
+    }
+
+    fun onPermissionResult(granted: Boolean) {
+        _uiState.update { it.copy(permissionGranted = granted) }
+        if (granted) refresh()
+    }
+
+    fun selectDate(date: LocalDate) {
+        _uiState.update {
+            it.copy(selectedDate = date, visibleMonth = YearMonth.from(date))
+        }
+        refresh()
+    }
+
+    fun onVisibleMonthChanged(month: YearMonth) {
+        val state = _uiState.value
+        if (month == state.visibleMonth) return
+        val day = minOf(state.selectedDate.dayOfMonth, month.lengthOfMonth())
+        _uiState.update {
+            it.copy(visibleMonth = month, selectedDate = month.atDay(day))
+        }
+        refresh()
+    }
+
+    fun toggleCollapsed() {
+        _uiState.update { it.copy(collapsed = !it.collapsed) }
+    }
+
+    fun goToday() = selectDate(LocalDate.now())
+
+    fun shiftWeek(weeks: Long) = selectDate(_uiState.value.selectedDate.plusWeeks(weeks))
+
+    /**
+     * 加载窗口：可见月前后各一月的月格范围，与议程往后 45 天取并集，
+     * 一次查询喂月格圆点 + 周条 + 议程。
+     */
+    fun refresh() {
+        val state = _uiState.value
+        if (!state.permissionGranted) {
+            _uiState.update { it.copy(loading = false) }
+            return
+        }
+        val from = minOf(
+            CalendarDates.monthGrid(state.visibleMonth.minusMonths(1)).first(),
+            state.selectedDate,
+        )
+        val to = maxOf(
+            CalendarDates.monthGrid(state.visibleMonth.plusMonths(1)).last(),
+            state.selectedDate.plusDays(45),
+        )
+        _uiState.update { it.copy(loading = true) }
+        // 快速滑月时取消上一轮查询，避免旧窗口结果后到、覆盖新窗口。
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
+            val events = withContext(Dispatchers.IO) {
+                repository.queryEvents(from, to)
+            }
+            val byDate = mutableMapOf<LocalDate, MutableList<CalendarEvent>>()
+            for (event in events) {
+                for (date in event.dates()) {
+                    byDate.getOrPut(date) { mutableListOf() } += event
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    eventsByDate = byDate.mapValues { (_, list) ->
+                        list.sortedWith(
+                            compareByDescending<CalendarEvent> { event -> event.allDay }
+                                .thenBy { event -> event.beginMillis },
+                        )
+                    },
+                    loading = false,
+                )
+            }
+        }
+    }
+}

@@ -1,0 +1,59 @@
+package io.github.minglaiyo.calendar.ui.theme
+
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
+
+/**
+ * 默认主题色取原版 5 套主题的第一套绿（9EC73D）做强调色，
+ * 主色压暗保证文字对比度；其余 4 套在阶段 5 设置里开放切换。
+ */
+object CalendarColors {
+    /** 原版主题绿，今天圆圈/强调填充。 */
+    val accent = Color(0xFF9EC73D)
+    val onAccent = Color(0xFF243300)
+
+    /** 节日/周末红。 */
+    val festival = Color(0xFFC62828)
+    val festivalDark = Color(0xFFEF9A9A)
+}
+
+private val LightScheme = lightColorScheme(
+    primary = Color(0xFF4E7A1F),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFDCEBC2),
+    onPrimaryContainer = Color(0xFF243300),
+    secondary = Color(0xFF5B6B4C),
+    background = Color.White,
+    surface = Color.White,
+    surfaceVariant = Color(0xFFF1F4EA),
+    onSurfaceVariant = Color(0xFF5F6656),
+    outlineVariant = Color(0xFFDCE2D2),
+)
+
+private val DarkScheme = darkColorScheme(
+    primary = Color(0xFFB7DC7E),
+    onPrimary = Color(0xFF243300),
+    primaryContainer = Color(0xFF3A5416),
+    onPrimaryContainer = Color(0xFFDCEBC2),
+    secondary = Color(0xFFBCC7AC),
+    background = Color(0xFF12140F),
+    surface = Color(0xFF12140F),
+    surfaceVariant = Color(0xFF23271D),
+    onSurfaceVariant = Color(0xFFC2C9B4),
+    outlineVariant = Color(0xFF3A4032),
+)
+
+@Composable
+fun MotoCalendarTheme(
+    darkTheme: Boolean = isSystemInDarkTheme(),
+    content: @Composable () -> Unit,
+) {
+    MaterialTheme(
+        colorScheme = if (darkTheme) DarkScheme else LightScheme,
+        content = content,
+    )
+}

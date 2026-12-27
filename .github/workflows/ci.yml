@@ -48,6 +48,13 @@ jobs:
       - name: Assemble debug
         run: gradle assembleDebug --stacktrace
 
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: moto-calendar-debug
+          path: app/build/outputs/apk/debug/*.apk
+          retention-days: 7
+
       - name: Upload reports
         if: always()
         uses: actions/upload-artifact@v4

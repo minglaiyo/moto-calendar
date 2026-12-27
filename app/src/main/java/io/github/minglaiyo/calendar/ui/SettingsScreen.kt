@@ -6,7 +6,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,7 +23,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -43,6 +41,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -62,10 +61,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.ZoneId
 
 /**
- * 设置页（阶段 5）：外观（动态取色/夜间）、显示开关、周起始、提醒规则、ics 导入导出。
- * 改动即时写 [SettingsStore] 并刷新小部件，回首页立即生效。
+ * 设置页：分组顺序对原版 general_preferences（除联想账号/广告）——
+ * 显示（lenovo_display_content 开关序 + 夜间/动态取色）→ 周起始 → 提醒 → 时区 → 备份与恢复（ics）。
+ * 选择类项点开底部选择页（原版 ListPreference 弹窗逻辑）；改动即时写 [SettingsStore] 并刷新小部件。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -205,31 +206,15 @@ fun SettingsScreen(
                     .padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                SettingsCard(title = "外观") {
-                    Text(
-                        "主题色跟随系统动态取色（Material You）",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        "夜间模式",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (mode in NightMode.entries) {
-                            FilterChip(
-                                selected = settings.nightMode == mode,
-                                onClick = { update(refreshWidgets = true) { it.copy(nightMode = mode) } },
-                                label = { Text(mode.label) },
-                                shape = RoundedCornerShape(percent = 50),
-                            )
-                        }
-                    }
-                }
-
+                // 显示：开关序对 lenovo_display_content（节假日/农历/黄历/节日/周数；
+                // 本地 showFestival 合并节日与节假日，故合并行置首），夜间/动态取色附后。
                 SettingsCard(title = "显示") {
+                    SwitchRow(
+                        label = "节日与节假日",
+                        description = "节日/节气小字、休·班角标、议程节日卡",
+                        checked = settings.showFestival,
+                        onCheckedChange = { update(refreshWidgets = true) { s -> s.copy(showFestival = it) } },
+                    )
                     SwitchRow(
                         label = "农历",
                         description = "月格农历小字",
@@ -243,17 +228,24 @@ fun SettingsScreen(
                         onCheckedChange = { update { s -> s.copy(showAlmanac = it) } },
                     )
                     SwitchRow(
-                        label = "节日与节假日",
-                        description = "节日/节气小字、休·班角标、议程节日卡",
-                        checked = settings.showFestival,
-                        onCheckedChange = { update(refreshWidgets = true) { s -> s.copy(showFestival = it) } },
-                    )
-                    SwitchRow(
                         label = "周数",
                         description = "月视图左侧周数",
                         checked = settings.showWeekNumber,
                         onCheckedChange = { update(refreshWidgets = true) { s -> s.copy(showWeekNumber = it) } },
                     )
+                    OptionRow(
+                        label = "夜间模式",
+                        value = settings.nightMode.label,
+                        onClick = { choiceDialog = "nightMode" },
+                    )
+                    Text(
+                        "主题色跟随系统动态取色（Material You）",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                SettingsCard(title = "周起始") {
                     OptionRow(
                         label = "一周从哪天开始",
                         value = firstDayLabel(settings.firstDayOfWeek),
@@ -261,7 +253,7 @@ fun SettingsScreen(
                     )
                 }
 
-                SettingsCard(title = "提醒规则") {
+                SettingsCard(title = "提醒") {
                     OptionRow(
                         label = "新建事件默认提醒",
                         value = if (settings.defaultReminderMinutes < 0) {
@@ -290,7 +282,35 @@ fun SettingsScreen(
                     )
                 }
 
-                SettingsCard(title = "ics 导入导出") {
+                // 时区：原版为家庭时区开关+选择；本地无家庭时区设置项，
+                // 只读展示当前系统时区，不放假开关。
+                SettingsCard(title = "时区") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "跟随系统时区",
+                            fontSize = 15.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            ZoneId.systemDefault().id,
+                            fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        "事件时间按系统时区显示；带原时区的事件在详情里标注。",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                SettingsCard(title = "备份与恢复") {
                     val writable = calendars.filter { it.canCreate }
                     if (writable.isEmpty()) {
                         Text(
@@ -350,6 +370,18 @@ fun SettingsScreen(
     }
 
     when (choiceDialog) {
+        "nightMode" -> ChoiceBottomSheet(
+            title = "夜间模式",
+            options = NightMode.entries.map { it.label },
+            selectedIndex = NightMode.entries.indexOf(settings.nightMode),
+            onDismiss = { choiceDialog = null },
+            onPick = { index ->
+                update(refreshWidgets = true) {
+                    it.copy(nightMode = NightMode.entries[index])
+                }
+                choiceDialog = null
+            },
+        )
         "firstDay" -> ChoiceBottomSheet(
             title = "一周从哪天开始",
             options = AppSettings.FIRST_DAY_OPTIONS.map { firstDayLabel(it) },
@@ -492,8 +524,9 @@ private fun OptionRow(label: String, value: String, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 6.dp),
+            .padding(horizontal = 4.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(

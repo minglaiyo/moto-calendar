@@ -1,5 +1,6 @@
 package io.github.minglaiyo.calendar.ui
 
+import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,6 +32,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -58,6 +61,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -178,6 +183,55 @@ private fun ClickRow(label: String, value: String, onClick: () -> Unit) {
     }
 }
 
+/**
+ * 起止行：原版编辑页日期与时间同行并排（edit_event_single_column），
+ * 全天时只显示日期整行。日期/时间各自点开底部选择页。
+ */
+@Composable
+private fun DateTimeRow(
+    label: String,
+    dateText: String,
+    timeText: String?,
+    onDateClick: () -> Unit,
+    onTimeClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.width(72.dp),
+        )
+        Text(
+            dateText,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(16.dp))
+                .clickable(role = Role.Button, onClick = onDateClick)
+                .padding(vertical = 10.dp, horizontal = 8.dp),
+        )
+        if (timeText != null) {
+            Text(
+                timeText,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable(role = Role.Button, onClick = onTimeClick)
+                    .padding(vertical = 10.dp, horizontal = 12.dp),
+            )
+        }
+    }
+}
+
 @Composable
 private fun ColorDot(color: Int?, size: Int = 14) {
     Box(
@@ -186,6 +240,32 @@ private fun ColorDot(color: Int?, size: Int = 14) {
             .clip(CircleShape)
             .background(color?.let { Color(it) } ?: CalendarColors.accent),
     )
+}
+
+/**
+ * 详情底栏单格：原版 event_info 底部等宽图标格（layout_weight=1），
+ * 这里图标下加小字标签，整格可点、圆角裁剪无直角。
+ */
+@Composable
+private fun BottomBarAction(
+    icon: ImageVector,
+    label: String,
+    enabled: Boolean,
+    tint: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(20.dp))
+            .clickable(role = Role.Button, enabled = enabled, onClick = onClick)
+            .padding(vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Icon(icon, contentDescription = label, tint = tint)
+        Text(label, fontSize = 12.sp, color = tint)
+    }
 }
 
 private fun detailTimeLabel(
@@ -218,7 +298,7 @@ private fun detailTimeLabel(
 
 /**
  * 事件详情：从议程卡片点入，显示该实例的时间；重复事件标注系列，
- * 编辑/删除作用于整个系列（与原版一致）。
+ * 编辑/删除作用于整个系列（与原版一致）。操作在底栏（原版 event_info 底部等宽栏）。
  */
 @Composable
 fun EventDetailScreen(
@@ -234,39 +314,102 @@ fun EventDetailScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var confirmDelete by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    // 只认当前 eventId 的详情，旧请求结果不串页。
+    val detail = state.detail?.takeIf { it.eventId == eventId }
 
     LaunchedEffect(eventId) { viewModel.loadDetail(eventId) }
     // 保存/删除中锁返回，避免回调把人从别的页面拽走。
     BackHandler(enabled = !state.saving, onBack = onBack)
 
-    Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        // 原版 event_info：操作在底部等宽栏（编辑/分享/删除），顶栏不放操作。
+        // 只读日历只留分享（原版第三格按条件隐藏同理，这里反过来隐藏编辑/删除）。
+        bottomBar = {
+            if (detail != null) {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    shape = RoundedCornerShape(28.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                    ),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        if (detail.canModify) {
+                            BottomBarAction(
+                                icon = Icons.Filled.Edit,
+                                label = "编辑",
+                                enabled = !state.saving,
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                onClick = {
+                                    if (writeGranted) onEdit(eventId)
+                                    else onRequestWrite("edit")
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        BottomBarAction(
+                            icon = Icons.Filled.Share,
+                            label = "分享",
+                            enabled = !state.saving,
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            onClick = {
+                                val text = buildString {
+                                    append(detail.title.ifBlank { "（无标题）" })
+                                    append("\n")
+                                    append(
+                                        detailTimeLabel(
+                                            detail,
+                                            instanceBeginMillis,
+                                            instanceEndMillis,
+                                        ),
+                                    )
+                                    detail.location?.let { append("\n地点：$it") }
+                                    detail.description?.let { append("\n$it") }
+                                }
+                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, detail.title)
+                                    putExtra(Intent.EXTRA_TEXT, text)
+                                }
+                                context.startActivity(
+                                    Intent.createChooser(intent, "分享事件"),
+                                )
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (detail.canModify) {
+                            BottomBarAction(
+                                icon = Icons.Filled.Delete,
+                                label = "删除",
+                                enabled = !state.saving,
+                                tint = MaterialTheme.colorScheme.error,
+                                onClick = {
+                                    if (writeGranted) confirmDelete = true
+                                    else onRequestWrite("delete")
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+        },
+    ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            // 只认当前 eventId 的详情，旧请求结果不串页。
-            val detail = state.detail?.takeIf { it.eventId == eventId }
-            ScreenTopBar(title = "事件详情", onBack = onBack, backEnabled = !state.saving) {
-                if (detail != null && detail.canModify) {
-                    IconButton(
-                        onClick = {
-                            if (writeGranted) onEdit(eventId) else onRequestWrite("edit")
-                        },
-                        enabled = !state.saving,
-                    ) {
-                        Icon(Icons.Filled.Edit, contentDescription = "编辑")
-                    }
-                    IconButton(
-                        onClick = {
-                            if (writeGranted) confirmDelete = true else onRequestWrite("delete")
-                        },
-                        enabled = !state.saving,
-                    ) {
-                        Icon(Icons.Filled.Delete, contentDescription = "删除")
-                    }
-                }
-            }
+            ScreenTopBar(title = "事件详情", onBack = onBack, backEnabled = !state.saving)
             when {
                 state.loading || (detail == null && state.error == null) -> Box(
                     Modifier.fillMaxSize(),
@@ -277,6 +420,8 @@ fun EventDetailScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(24.dp),
                 )
+                // 原版顺序：标题/时间（headline）→ 地点 → 提醒 → 重复 → 日历/时区 → 备注，
+                // 每项一张圆角卡（event_info_sub_item），底栏上方留滚动边距。
                 else -> Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -303,28 +448,40 @@ fun EventDetailScreen(
                             "时间",
                             detailTimeLabel(detail, instanceBeginMillis, instanceEndMillis),
                         )
-                        if (detail.repeat.isRepeating) {
-                            InfoRow("重复", detail.repeat.summary() + "（整个系列）")
-                        }
-                        if (detail.reminders.isNotEmpty()) {
+                    }
+                    detail.location?.let { location ->
+                        SectionCard { InfoRow("地点", location) }
+                    }
+                    if (detail.reminders.isNotEmpty()) {
+                        SectionCard {
                             InfoRow(
                                 "提醒",
                                 detail.reminders.joinToString("、") { reminderLabel(it) },
                             )
                         }
-                        detail.location?.let { InfoRow("地点", it) }
-                        detail.calendar?.let { calendar ->
-                            InfoRow(
-                                "日历",
-                                listOfNotNull(calendar.displayName, calendar.accountName)
-                                    .joinToString(" · "),
-                            )
+                    }
+                    if (detail.repeat.isRepeating) {
+                        SectionCard {
+                            InfoRow("重复", detail.repeat.summary() + "（整个系列）")
                         }
-                        if (!detail.allDay) {
-                            detail.timeZoneId?.let { InfoRow("时区", it) }
-                        }
-                        if (!detail.canModify) {
-                            InfoRow("权限", "只读日历，不能编辑")
+                    }
+                    if (detail.calendar != null || !detail.canModify ||
+                        (!detail.allDay && detail.timeZoneId != null)
+                    ) {
+                        SectionCard {
+                            detail.calendar?.let { calendar ->
+                                InfoRow(
+                                    "日历",
+                                    listOfNotNull(calendar.displayName, calendar.accountName)
+                                        .joinToString(" · "),
+                                )
+                            }
+                            if (!detail.allDay) {
+                                detail.timeZoneId?.let { InfoRow("时区", it) }
+                            }
+                            if (!detail.canModify) {
+                                InfoRow("权限", "只读日历，不能编辑")
+                            }
                         }
                     }
                     detail.description?.let { description ->
@@ -484,7 +641,8 @@ private fun Stepper(value: Int, min: Int, max: Int, onChange: (Int) -> Unit) {
 private enum class EditorDialog { NONE, CALENDAR, REPEAT, REMINDER, START_DATE, START_TIME, END_DATE, END_TIME, UNTIL_DATE }
 
 /**
- * 事件编辑器：新建（eventId == null）/编辑共用。
+ * 事件编辑器：新建（eventId == null）/编辑共用。行序对原版：
+ * 标题/全天/起止 → 重复 → 提醒 → 地点 → 日历/颜色 → 备注；选择类弹窗走底部页。
  * [sessionKey] 每次打开递增，保证草稿状态不串上一次编辑。
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -625,22 +783,28 @@ fun EventEditorScreen(
                             },
                         )
                     }
-                    ClickRow("开始", formatDate(draft.start.toLocalDate())) {
-                        dialog = EditorDialog.START_DATE
-                    }
-                    if (!draft.allDay) {
-                        ClickRow("开始时间", draft.start.format(TIME_FORMAT)) {
-                            dialog = EditorDialog.START_TIME
-                        }
-                    }
-                    ClickRow("结束", formatDate(draft.end.toLocalDate())) {
-                        dialog = EditorDialog.END_DATE
-                    }
-                    if (!draft.allDay) {
-                        ClickRow("结束时间", draft.end.format(TIME_FORMAT)) {
-                            dialog = EditorDialog.END_TIME
-                        }
-                    }
+                    DateTimeRow(
+                        label = "开始",
+                        dateText = formatDate(draft.start.toLocalDate()),
+                        timeText = if (draft.allDay) {
+                            null
+                        } else {
+                            draft.start.format(TIME_FORMAT)
+                        },
+                        onDateClick = { dialog = EditorDialog.START_DATE },
+                        onTimeClick = { dialog = EditorDialog.START_TIME },
+                    )
+                    DateTimeRow(
+                        label = "结束",
+                        dateText = formatDate(draft.end.toLocalDate()),
+                        timeText = if (draft.allDay) {
+                            null
+                        } else {
+                            draft.end.format(TIME_FORMAT)
+                        },
+                        onDateClick = { dialog = EditorDialog.END_DATE },
+                        onTimeClick = { dialog = EditorDialog.END_TIME },
+                    )
                     val draftTimeZoneId = draft.timeZoneId
                     if (!draft.allDay && draftTimeZoneId != null &&
                         draftTimeZoneId != ZoneId.systemDefault().id
@@ -806,6 +970,20 @@ fun EventEditorScreen(
                     }
                 }
 
+                // 原版行序：标题/全天/起止 → 重复 → 提醒 → 地点 → 日历/颜色 → 备注。
+                SectionCard {
+                    OutlinedTextField(
+                        value = draft.location,
+                        onValueChange = { draft = draft.copy(location = it) },
+                        label = { Text("地点") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 12.dp),
+                    )
+                }
+
                 SectionCard {
                     val calendar = state.calendars.firstOrNull { it.id == draft.calendarId }
                     val calendarLabel = calendar?.let {
@@ -897,16 +1075,6 @@ fun EventEditorScreen(
 
                 SectionCard {
                     OutlinedTextField(
-                        value = draft.location,
-                        onValueChange = { draft = draft.copy(location = it) },
-                        label = { Text("地点") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 12.dp),
-                    )
-                    OutlinedTextField(
                         value = draft.description,
                         onValueChange = { draft = draft.copy(description = it) },
                         label = { Text("备注") },
@@ -914,7 +1082,7 @@ fun EventEditorScreen(
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(bottom = 12.dp),
+                            .padding(vertical = 12.dp),
                     )
                 }
                 Spacer(Modifier.height(24.dp))

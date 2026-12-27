@@ -33,7 +33,6 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -322,15 +321,6 @@ fun HomeScreen(
                 Snackbar(snackbarData = data, shape = RoundedCornerShape(16.dp))
             }
         },
-        bottomBar = {
-            BottomBar(
-                viewMode = state.viewMode,
-                showAlmanac = settings.showAlmanac,
-                onSetViewMode = viewModel::setViewMode,
-                onOpenSpecials = { screen = "specials" },
-                onOpenAlmanac = { screen = "almanac" },
-            )
-        },
         floatingActionButton = {
             FloatingActionButton(
                 onClick = {
@@ -338,7 +328,8 @@ fun HomeScreen(
                 },
                 containerColor = CalendarColors.fab,
                 contentColor = CalendarColors.onFab,
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(22.dp),
+                modifier = Modifier.size(72.dp),
             ) {
                 Icon(Icons.Filled.Add, contentDescription = "新建事件")
             }
@@ -356,6 +347,9 @@ fun HomeScreen(
                 onSearch = { screen = "search" },
                 onSetViewMode = viewModel::setViewMode,
                 onOpenSettings = { screen = "settings" },
+                onOpenSpecials = { screen = "specials" },
+                onOpenAlmanac = { screen = "almanac" },
+                showAlmanac = settings.showAlmanac,
             )
             if (state.viewMode == CalendarViewMode.WEEK) {
                 WeekView(
@@ -452,38 +446,19 @@ private fun TopBar(
     onSearch: () -> Unit,
     onSetViewMode: (CalendarViewMode) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenSpecials: () -> Unit,
+    onOpenAlmanac: () -> Unit,
+    showAlmanac: Boolean,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    // 原版首页：右上只有 ⋮，大标题在其下方左对齐，无底栏、无常驻搜索图标。
+    Column(modifier = Modifier.fillMaxWidth()) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 24.dp, end = 8.dp, top = 20.dp, bottom = 12.dp),
+            .padding(start = 24.dp, end = 8.dp, top = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // 原版标题可点：月/周视图点标题进年视图，年视图点标题回月视图。
-        Text(
-            text = if (state.viewMode == CalendarViewMode.YEAR) {
-                "${state.selectedDate.year}年"
-            } else {
-                "${state.visibleMonth.year}年${state.visibleMonth.monthValue}月"
-            },
-            fontSize = 34.sp,
-            lineHeight = 38.sp,
-            fontWeight = FontWeight.ExtraBold,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier
-                .clip(RoundedCornerShape(16.dp))
-                .clickable(role = Role.Button) {
-                    onSetViewMode(
-                        if (state.viewMode == CalendarViewMode.YEAR) {
-                            CalendarViewMode.MONTH
-                        } else {
-                            CalendarViewMode.YEAR
-                        },
-                    )
-                }
-                .padding(horizontal = 6.dp, vertical = 2.dp),
-        )
         Spacer(Modifier.weight(1f))
         // 原版回今天是顶栏常驻按钮（allinone_menu_backtoday），不藏菜单；
         // 已在今天则不显示。
@@ -501,9 +476,6 @@ private fun TopBar(
                     .clickable(role = Role.Button, onClick = onToday)
                     .padding(horizontal = 14.dp, vertical = 7.dp),
             )
-        }
-        IconButton(onClick = onSearch) {
-            Icon(Icons.Filled.Search, contentDescription = "搜索事件")
         }
         Box {
             IconButton(onClick = { menuOpen = true }) {
@@ -524,6 +496,37 @@ private fun TopBar(
                     )
                 }
                 DropdownMenuItem(
+                    text = { Text("搜索") },
+                    onClick = { menuOpen = false; onSearch() },
+                )
+                DropdownMenuItem(
+                    text = { Text(if (state.viewMode == CalendarViewMode.WEEK) "月视图" else "周视图") },
+                    onClick = {
+                        menuOpen = false
+                        onSetViewMode(
+                            if (state.viewMode == CalendarViewMode.WEEK) {
+                                CalendarViewMode.MONTH
+                            } else {
+                                CalendarViewMode.WEEK
+                            },
+                        )
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("年视图") },
+                    onClick = { menuOpen = false; onSetViewMode(CalendarViewMode.YEAR) },
+                )
+                DropdownMenuItem(
+                    text = { Text("生日 · 纪念 · 倒计时") },
+                    onClick = { menuOpen = false; onOpenSpecials() },
+                )
+                if (showAlmanac) {
+                    DropdownMenuItem(
+                        text = { Text("黄历 · 节日") },
+                        onClick = { menuOpen = false; onOpenAlmanac() },
+                    )
+                }
+                DropdownMenuItem(
                     text = { Text("设置") },
                     onClick = {
                         menuOpen = false
@@ -533,67 +536,31 @@ private fun TopBar(
             }
         }
     }
-}
-
-/**
- * 原版底栏（bottom_bar）：视图切换与提醒/黄历入口常驻底部，
- * 不埋进顶栏菜单。选中项胶囊底。
- */
-@Composable
-private fun BottomBar(
-    viewMode: CalendarViewMode,
-    showAlmanac: Boolean,
-    onSetViewMode: (CalendarViewMode) -> Unit,
-    onOpenSpecials: () -> Unit,
-    onOpenAlmanac: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceContainerLow)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.SpaceEvenly,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        BottomBarItem("月", viewMode == CalendarViewMode.MONTH) {
-            onSetViewMode(CalendarViewMode.MONTH)
-        }
-        BottomBarItem("周", viewMode == CalendarViewMode.WEEK) {
-            onSetViewMode(CalendarViewMode.WEEK)
-        }
-        BottomBarItem("年", viewMode == CalendarViewMode.YEAR) {
-            onSetViewMode(CalendarViewMode.YEAR)
-        }
-        BottomBarItem("提醒", false, onOpenSpecials)
-        if (showAlmanac) {
-            BottomBarItem("黄历", false, onOpenAlmanac)
-        }
+        // 原版标题可点：月/周视图点标题进年视图，年视图点标题回月视图。
+        Text(
+            text = if (state.viewMode == CalendarViewMode.YEAR) {
+                "${state.selectedDate.year}年"
+            } else {
+                "${state.visibleMonth.year}年${state.visibleMonth.monthValue}月"
+            },
+            fontSize = 40.sp,
+            lineHeight = 44.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier
+                .clip(RoundedCornerShape(16.dp))
+                .clickable(role = Role.Button) {
+                    onSetViewMode(
+                        if (state.viewMode == CalendarViewMode.YEAR) {
+                            CalendarViewMode.MONTH
+                        } else {
+                            CalendarViewMode.YEAR
+                        },
+                    )
+                }
+                .padding(start = 18.dp, top = 28.dp, bottom = 18.dp),
+        )
     }
-}
-
-@Composable
-private fun BottomBarItem(label: String, selected: Boolean, onClick: () -> Unit) {
-    Text(
-        text = label,
-        fontSize = 15.sp,
-        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-        color = if (selected) {
-            MaterialTheme.colorScheme.onPrimaryContainer
-        } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
-        },
-        modifier = Modifier
-            .clip(RoundedCornerShape(percent = 50))
-            .then(
-                if (selected) {
-                    Modifier.background(MaterialTheme.colorScheme.primaryContainer)
-                } else {
-                    Modifier
-                },
-            )
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 8.dp),
-    )
 }
 
 @Composable
@@ -968,7 +935,7 @@ private fun Agenda(
         state.specialsByDate,
         settings.showFestival,
     ) {
-        (0L..45L).mapNotNull { offset ->
+        (0L..0L).mapNotNull { offset ->
             val date = state.selectedDate.plusDays(offset)
             val events = state.eventsByDate[date].orEmpty()
             val specials = state.specialsByDate[date].orEmpty()
@@ -978,7 +945,7 @@ private fun Agenda(
             } else {
                 emptyList()
             }
-            if (offset == 0L || events.isNotEmpty() || specials.isNotEmpty() ||
+            if (events.isNotEmpty() || specials.isNotEmpty() ||
                 mark != null || festivals.isNotEmpty()
             ) {
                 AgendaDay(date, events, specials, mark, festivals)
@@ -1022,9 +989,6 @@ private fun Agenda(
             }
         }
         for (day in days) {
-            item(key = "header-${day.date}") {
-                AgendaDayHeader(day.date, state.today)
-            }
             if (day.mark != null || day.festivals.isNotEmpty()) {
                 item(key = "festival-${day.date}") {
                     FestivalAgendaCard(day)
@@ -1042,41 +1006,8 @@ private fun Agenda(
             ) { event ->
                 EventCard(event, onClick = { onEventClick(event) })
             }
-            if (day.events.isEmpty() && day.specials.isEmpty() &&
-                day.mark == null && day.festivals.isEmpty()
-            ) {
-                item(key = "empty-${day.date}") {
-                    Text(
-                        "暂无日程",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 6.dp),
-                    )
-                }
-            }
         }
     }
-}
-
-@Composable
-private fun AgendaDayHeader(date: LocalDate, today: LocalDate) {
-    val suffix = when (date) {
-        today -> " · 今天"
-        today.plusDays(1) -> " · 明天"
-        else -> ""
-    }
-    Text(
-        text = "${date.monthValue}月${date.dayOfMonth}日 " +
-            "周${CalendarDates.weekdayName(date.dayOfWeek)}$suffix",
-        fontSize = 15.sp,
-        fontWeight = FontWeight.Bold,
-        color = if (date == today) {
-            MaterialTheme.colorScheme.primary
-        } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
-        },
-        modifier = Modifier.padding(start = 4.dp, top = 10.dp),
-    )
 }
 
 @Composable

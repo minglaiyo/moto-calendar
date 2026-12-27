@@ -69,7 +69,9 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.minglaiyo.calendar.data.CalendarEvent
+import io.github.minglaiyo.calendar.domain.Almanac
 import io.github.minglaiyo.calendar.domain.CalendarDates
+import io.github.minglaiyo.calendar.domain.Holidays
 import io.github.minglaiyo.calendar.domain.SpecialDays
 import io.github.minglaiyo.calendar.domain.SpecialOccurrence
 import io.github.minglaiyo.calendar.lunar.LunarCalendar
@@ -217,6 +219,17 @@ fun HomeScreen(
             )
             return
         }
+        "almanac" -> {
+            AlmanacScreen(
+                initialDate = state.selectedDate,
+                onBack = { screen = "home" },
+                onPickDate = { date ->
+                    viewModel.selectDate(date)
+                    screen = "home"
+                },
+            )
+            return
+        }
         "specials" -> {
             SpecialDaysScreen(
                 onBack = { screen = "home" },
@@ -302,6 +315,7 @@ fun HomeScreen(
                 onSearch = { screen = "search" },
                 onSetViewMode = viewModel::setViewMode,
                 onOpenSpecials = { screen = "specials" },
+                onOpenAlmanac = { screen = "almanac" },
             )
             if (state.viewMode == CalendarViewMode.WEEK) {
                 WeekView(
@@ -378,6 +392,7 @@ private fun TopBar(
     onSearch: () -> Unit,
     onSetViewMode: (CalendarViewMode) -> Unit,
     onOpenSpecials: () -> Unit,
+    onOpenAlmanac: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Row(
@@ -432,6 +447,13 @@ private fun TopBar(
                         },
                     )
                 }
+                DropdownMenuItem(
+                    text = { Text("黄历 · 节日") },
+                    onClick = {
+                        menuOpen = false
+                        onOpenAlmanac()
+                    },
+                )
                 DropdownMenuItem(
                     text = { Text("生日 · 纪念 · 倒计时") },
                     onClick = {
@@ -578,14 +600,18 @@ private fun DayCell(
     val lunar = remember(date) { LunarCalendar.from(date) }
     val eve = remember(date) { LunarCalendar.isEve(date) }
     val festival = LunarCalendar.isFestival(lunar, eve)
+    val mark = remember(date) { Holidays.mark(date) }
+    val solarTerm = remember(date) { Almanac.solarTermOn(date) }
     val hasEvents = !state.eventsByDate[date].isNullOrEmpty()
     val hasSpecials = !state.specialsByDate[date].isNullOrEmpty()
     val dark = isSystemInDarkTheme()
     val festivalColor = if (dark) CalendarColors.festivalDark else CalendarColors.festival
 
     val cellShape = RoundedCornerShape(14.dp)
+    Box(modifier = modifier) {
     Column(
-        modifier = modifier
+        modifier = Modifier
+            .fillMaxWidth()
             .height(66.dp)
             .alpha(if (inMonth) 1f else 0.35f)
             .padding(horizontal = 2.dp, vertical = 2.dp)
@@ -628,11 +654,16 @@ private fun DayCell(
             color = MaterialTheme.colorScheme.onSurface,
         )
         Text(
-            text = LunarCalendar.cellLabel(lunar, eve),
+            // 小字优先级：农历节日 > 节气 > 农历日。
+            text = if (festival) {
+                LunarCalendar.cellLabel(lunar, eve)
+            } else {
+                solarTerm ?: LunarCalendar.cellLabel(lunar, eve)
+            },
             fontSize = 11.sp,
             lineHeight = 13.sp,
             maxLines = 1,
-            color = if (festival) {
+            color = if (festival || solarTerm != null) {
                 festivalColor
             } else {
                 MaterialTheme.colorScheme.onSurfaceVariant
@@ -664,6 +695,29 @@ private fun DayCell(
                 )
             }
         }
+    }
+    // 法定节假日角标：休（红）/ 班（灰），贴格子右上角。
+    if (mark != null) {
+        Text(
+            text = if (mark.isRest) "休" else "班",
+            fontSize = 10.sp,
+            lineHeight = 12.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (mark.isRest) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .alpha(if (inMonth) 1f else 0.35f)
+                .clip(RoundedCornerShape(6.dp))
+                .background(
+                    if (mark.isRest) {
+                        festivalColor
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    },
+                )
+                .padding(horizontal = 3.dp, vertical = 1.dp),
+        )
+    }
     }
 }
 
@@ -707,11 +761,56 @@ private fun Agenda(
 ) {
     val events = state.eventsByDate[state.selectedDate].orEmpty()
     val specials = state.specialsByDate[state.selectedDate].orEmpty()
+    val dayMark = remember(state.selectedDate) { Holidays.mark(state.selectedDate) }
+    val dayFestivals = remember(state.selectedDate) {
+        Holidays.festivalsOn(state.selectedDate)
+    }
     LazyColumn(
         modifier = modifier.fillMaxWidth(),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        // 节假日/节日/节气卡片置顶（与日历权限无关）。
+        if (dayMark != null || dayFestivals.isNotEmpty()) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(28.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                    ),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 18.dp),
+                    ) {
+                        Text(
+                            listOfNotNull(
+                                dayMark?.let {
+                                    "${it.name}假期 · ${if (it.isRest) "休" else "调休上班"}"
+                                },
+                                dayFestivals.joinToString("、") { it.name }
+                                    .ifBlank { null },
+                            ).joinToString(" · "),
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        val description = dayFestivals.firstOrNull {
+                            it.description.isNotBlank()
+                        }?.description
+                        if (description != null) {
+                            Text(
+                                description,
+                                fontSize = 15.sp,
+                                lineHeight = 22.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 6.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
         // 生日/纪念/倒计时卡片与日历权限无关，始终显示在议程最前。
         items(specials, key = { "special-${it.day.id}-${it.lunar}" }) { occurrence ->
             SpecialOccurrenceCard(occurrence)
@@ -744,7 +843,7 @@ private fun Agenda(
                     }
                 }
             }
-        } else if (events.isEmpty() && specials.isEmpty()) {
+        } else if (events.isEmpty() && specials.isEmpty() && dayMark == null && dayFestivals.isEmpty()) {
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),

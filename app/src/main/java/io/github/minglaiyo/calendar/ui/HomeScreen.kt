@@ -129,15 +129,6 @@ fun HomeScreen(
         eventViewModel.prepareNewDraft(date, hour)
         screen = "editor"
     }
-    fun createAt(date: LocalDate, hour: Int? = null) {
-        if (state.writeGranted) {
-            openEditorNew(date, hour)
-        } else {
-            pendingCreateDate = date
-            pendingCreateHour = hour
-            requestWrite("new")
-        }
-    }
     fun openEditorExisting(eventId: Long) {
         editorSession++
         eventViewModel.prepareEditDraft(eventId)
@@ -174,6 +165,16 @@ fun HomeScreen(
     fun requestWrite(action: String) {
         pendingWriteAction = action
         requestPermissions()
+    }
+    // 须在 requestWrite 之后声明：局部函数不能前向引用。
+    fun createAt(date: LocalDate, hour: Int? = null) {
+        if (state.writeGranted) {
+            openEditorNew(date, hour)
+        } else {
+            pendingCreateDate = date
+            pendingCreateHour = hour
+            requestWrite("new")
+        }
     }
 
     // 只自动弹一次授权：拒绝后旋转/重建不再反复弹（议程卡片里仍可手动授权）。

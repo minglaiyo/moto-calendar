@@ -597,7 +597,7 @@ class CalendarRepository(private val context: Context) {
             ) != PackageManager.PERMISSION_GRANTED
         ) return emptyList()
         val projection = arrayOf(
-            CalendarContract.Events.UID,
+            CalendarContract.Events.UID_2445,
             CalendarContract.Events.TITLE,
             CalendarContract.Events.EVENT_LOCATION,
             CalendarContract.Events.DESCRIPTION,
@@ -647,7 +647,7 @@ class CalendarRepository(private val context: Context) {
                     }
                     val eventId = longOrNull(CalendarContract.Events._ID) ?: 0L
                     events += IcsEvent(
-                        uid = stringOrNull(CalendarContract.Events.UID)
+                        uid = stringOrNull(CalendarContract.Events.UID_2445)
                             ?.takeIf { it.isNotBlank() },
                         title = stringOrNull(CalendarContract.Events.TITLE).orEmpty(),
                         location = stringOrNull(CalendarContract.Events.EVENT_LOCATION)
@@ -697,7 +697,7 @@ class CalendarRepository(private val context: Context) {
             context.contentResolver.query(
                 CalendarContract.Events.CONTENT_URI,
                 arrayOf(
-                    CalendarContract.Events.UID,
+                    CalendarContract.Events.UID_2445,
                     CalendarContract.Events.TITLE,
                     CalendarContract.Events.DTSTART,
                 ),
@@ -705,7 +705,7 @@ class CalendarRepository(private val context: Context) {
                 null,
                 null,
             )?.use { cursor ->
-                val uidIndex = cursor.getColumnIndex(CalendarContract.Events.UID)
+                val uidIndex = cursor.getColumnIndex(CalendarContract.Events.UID_2445)
                 val titleIndex = cursor.getColumnIndex(CalendarContract.Events.TITLE)
                 val startIndex = cursor.getColumnIndex(CalendarContract.Events.DTSTART)
                 while (cursor.moveToNext()) {
@@ -735,7 +735,7 @@ class CalendarRepository(private val context: Context) {
                 continue
             }
             val values = draft.toContentValues(calendarId)
-            event.uid?.let { values.put(CalendarContract.Events.UID, it) }
+            event.uid?.let { values.put(CalendarContract.Events.UID_2445, it) }
             event.rdate?.let { values.put(CalendarContract.Events.RDATE, it) }
             event.exdate?.let { values.put(CalendarContract.Events.EXDATE, it) }
             val id = try {

@@ -271,6 +271,7 @@ fun HomeScreen(
     }
 
     val baseMonth = viewModel.baseMonth
+    val selectDate = remember(viewModel) { { date: LocalDate -> viewModel.selectDate(date) } }
     val pagerState = rememberPagerState(
         initialPage = PAGER_INITIAL,
         pageCount = { PAGER_PAGES },
@@ -338,7 +339,7 @@ fun HomeScreen(
                 WeekView(
                     state = state,
                     settings = settings,
-                    onSelect = viewModel::selectDate,
+                    onSelect = selectDate,
                     onShiftWeek = viewModel::shiftWeek,
                     onEventClick = { event ->
                         detailEventId = event.eventId
@@ -373,7 +374,7 @@ fun HomeScreen(
                         month = month,
                         state = state,
                         settings = settings,
-                        onSelect = viewModel::selectDate,
+                        onSelect = selectDate,
                     )
                 }
             }
@@ -381,7 +382,7 @@ fun HomeScreen(
                 WeekStrip(
                     state = state,
                     settings = settings,
-                    onSelect = viewModel::selectDate,
+                    onSelect = selectDate,
                     onShiftWeek = viewModel::shiftWeek,
                 )
             }
@@ -581,8 +582,12 @@ private fun MonthGrid(
                     DayCell(
                         date = date,
                         inMonth = YearMonth.from(date) == month,
-                        state = state,
-                        settings = settings,
+                        isToday = date == state.today,
+                        isSelected = date == state.selectedDate,
+                        hasEvents = !state.eventsByDate[date].isNullOrEmpty(),
+                        hasSpecials = !state.specialsByDate[date].isNullOrEmpty(),
+                        showLunar = settings.showLunar,
+                        showFestival = settings.showFestival,
                         onSelect = onSelect,
                         modifier = Modifier.weight(1f),
                     )
@@ -615,8 +620,12 @@ private fun WeekStrip(
             DayCell(
                 date = date,
                 inMonth = true,
-                state = state,
-                settings = settings,
+                isToday = date == state.today,
+                isSelected = date == state.selectedDate,
+                hasEvents = !state.eventsByDate[date].isNullOrEmpty(),
+                hasSpecials = !state.specialsByDate[date].isNullOrEmpty(),
+                showLunar = settings.showLunar,
+                showFestival = settings.showFestival,
                 onSelect = onSelect,
                 modifier = Modifier.weight(1f),
             )
@@ -634,24 +643,25 @@ private fun WeekStrip(
 private fun DayCell(
     date: LocalDate,
     inMonth: Boolean,
-    state: HomeUiState,
-    settings: AppSettings,
+    isToday: Boolean,
+    isSelected: Boolean,
+    hasEvents: Boolean,
+    hasSpecials: Boolean,
+    showLunar: Boolean,
+    showFestival: Boolean,
     onSelect: (LocalDate) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val isToday = date == state.today
-    val isSelected = date == state.selectedDate
+    // 参数全是稳定类型：选中日变化时只有新旧两格重组，其余 40 格跳过。
     val lunar = remember(date) { LunarCalendar.from(date) }
     val eve = remember(date) { LunarCalendar.isEve(date) }
-    val festival = settings.showFestival && LunarCalendar.isFestival(lunar, eve)
-    val mark = remember(date, settings.showFestival) {
-        if (settings.showFestival) Holidays.mark(date) else null
+    val festival = showFestival && LunarCalendar.isFestival(lunar, eve)
+    val mark = remember(date, showFestival) {
+        if (showFestival) Holidays.mark(date) else null
     }
-    val solarTerm = remember(date, settings.showFestival) {
-        if (settings.showFestival) Almanac.solarTermOn(date) else null
+    val solarTerm = remember(date, showFestival) {
+        if (showFestival) Almanac.solarTermOn(date) else null
     }
-    val hasEvents = !state.eventsByDate[date].isNullOrEmpty()
-    val hasSpecials = !state.specialsByDate[date].isNullOrEmpty()
     val dark = LocalIsDark.current
     val festivalColor = if (dark) CalendarColors.festivalDark else CalendarColors.festival
 
@@ -706,7 +716,7 @@ private fun DayCell(
             text = when {
                 festival -> LunarCalendar.cellLabel(lunar, eve)
                 solarTerm != null -> solarTerm
-                settings.showLunar -> LunarCalendar.cellLabel(lunar, eve)
+                showLunar -> LunarCalendar.cellLabel(lunar, eve)
                 else -> ""
             },
             fontSize = 11.sp,

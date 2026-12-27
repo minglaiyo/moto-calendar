@@ -70,6 +70,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private var refreshJob: Job? = null
     private var yearJob: Job? = null
     private var searchJob: Job? = null
+    private var specialsJob: Job? = null
+    private var loadedFrom: LocalDate? = null
+    private var loadedTo: LocalDate? = null
 
     private val _uiState = MutableStateFlow(
         HomeUiState(
@@ -106,7 +109,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(selectedDate = date, visibleMonth = YearMonth.from(date))
         }
-        refresh()
+        refreshIfNeeded()
     }
 
     fun onVisibleMonthChanged(month: YearMonth) {
@@ -116,7 +119,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(visibleMonth = month, selectedDate = month.atDay(day))
         }
-        refresh()
+        refreshIfNeeded()
     }
 
     fun toggleCollapsed() {
@@ -134,7 +137,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         if (_uiState.value.viewMode == mode) return
         _uiState.update { it.copy(viewMode = mode) }
         if (mode == CalendarViewMode.YEAR) loadYearEventDates()
-        if (mode == CalendarViewMode.WEEK) refresh()
+        if (mode == CalendarViewMode.WEEK) refreshIfNeeded()
     }
 
     /** 年视图点某天：选中并切回月视图。 */
@@ -209,8 +212,17 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
      * 加载窗口：可见月前后各一月的月格范围，与议程往后 45 天取并集，
      * 一次查询喂月格圆点 + 周条 + 议程。
      */
-    fun refresh() {
+    /** 选中日/可见月变化时调用：已加载窗口够用就不重复查询（点日期不再全量查）。 */
+    private fun refreshIfNeeded() {
         val state = _uiState.value
+        val (from, to) = neededWindow(state)
+        val lf = loadedFrom
+        val lt = loadedTo
+        if (lf != null && lt != null && !from.isBefore(lf) && !to.isAfter(lt)) return
+        refresh()
+    }
+
+    private fun neededWindow(state: HomeUiState): Pair<LocalDate, LocalDate> {
         val from = minOf(
             CalendarDates.monthGrid(state.visibleMonth.minusMonths(1)).first(),
             state.selectedDate,
@@ -219,8 +231,16 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             CalendarDates.monthGrid(state.visibleMonth.plusMonths(1)).last(),
             state.selectedDate.plusDays(45),
         )
+        return from to to
+    }
+
+    fun refresh() {
+        val state = _uiState.value
+        val (from, to) = neededWindow(state)
         refreshSpecials(from, to)
         if (!state.permissionGranted) {
+            loadedFrom = from
+            loadedTo = to
             _uiState.update { it.copy(loading = false) }
             return
         }
@@ -228,26 +248,25 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         // 快速滑月时取消上一轮查询，避免旧窗口结果后到、覆盖新窗口。
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
-            val events = withContext(Dispatchers.IO) {
-                repository.queryEvents(from, to)
-            }
-            val byDate = mutableMapOf<LocalDate, MutableList<CalendarEvent>>()
-            for (event in events) {
-                for (date in event.dates()) {
-                    byDate.getOrPut(date) { mutableListOf() } += event
+            // 查询 + 按日分组排序都在 IO 线程，主线程只收结果。
+            val byDate = withContext(Dispatchers.IO) {
+                val events = repository.queryEvents(from, to)
+                val grouped = mutableMapOf<LocalDate, MutableList<CalendarEvent>>()
+                for (event in events) {
+                    for (date in event.dates()) {
+                        grouped.getOrPut(date) { mutableListOf() } += event
+                    }
+                }
+                grouped.mapValues { (_, list) ->
+                    list.sortedWith(
+                        compareByDescending<CalendarEvent> { event -> event.allDay }
+                            .thenBy { event -> event.beginMillis },
+                    )
                 }
             }
-            _uiState.update {
-                it.copy(
-                    eventsByDate = byDate.mapValues { (_, list) ->
-                        list.sortedWith(
-                            compareByDescending<CalendarEvent> { event -> event.allDay }
-                                .thenBy { event -> event.beginMillis },
-                        )
-                    },
-                    loading = false,
-                )
-            }
+            loadedFrom = from
+            loadedTo = to
+            _uiState.update { it.copy(eventsByDate = byDate, loading = false) }
         }
         if (state.viewMode == CalendarViewMode.YEAR) loadYearEventDates()
     }
@@ -267,15 +286,14 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun refreshSpecials(from: LocalDate, to: LocalDate) {
-        val days: List<SpecialDay> = specialDayRepository.load()
-        val occurrences = SpecialDays.occurrencesBetween(
-            days,
-            from,
-            to,
-            LunarCalendar::lunarToSolar,
-        )
-        _uiState.update {
-            it.copy(specialsByDate = occurrences.groupBy { occurrence -> occurrence.date })
+        specialsJob?.cancel()
+        specialsJob = viewModelScope.launch {
+            val grouped = withContext(Dispatchers.Default) {
+                val days: List<SpecialDay> = specialDayRepository.load()
+                SpecialDays.occurrencesBetween(days, from, to, LunarCalendar::lunarToSolar)
+                    .groupBy { occurrence -> occurrence.date }
+            }
+            _uiState.update { it.copy(specialsByDate = grouped) }
         }
     }
 }

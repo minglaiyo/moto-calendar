@@ -6,18 +6,19 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -58,6 +59,8 @@ import io.github.minglaiyo.calendar.domain.firstDayLabel
 import io.github.minglaiyo.calendar.domain.reminderLabel
 import io.github.minglaiyo.calendar.widget.WidgetUpdater
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -65,7 +68,7 @@ import kotlinx.coroutines.withContext
  * 设置页（阶段 5）：外观（动态取色/夜间）、显示开关、周起始、提醒规则、ics 导入导出。
  * 改动即时写 [SettingsStore] 并刷新小部件，回首页立即生效。
  */
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     onBack: () -> Unit,
@@ -80,6 +83,8 @@ fun SettingsScreen(
     var importCalendarId by remember { mutableStateOf<Long?>(null) }
     var busy by remember { mutableStateOf(false) }
     var showSpecialTimePicker by remember { mutableStateOf(false) }
+    var choiceDialog by remember { mutableStateOf<String?>(null) }
+    var widgetRefreshJob by remember { mutableStateOf<Job?>(null) }
 
     fun reloadCalendars() {
         scope.launch {
@@ -92,9 +97,16 @@ fun SettingsScreen(
     }
     LaunchedEffect(Unit) { reloadCalendars() }
 
-    fun update(transform: (AppSettings) -> AppSettings) {
+    // 只有影响小部件显示的设置才刷新小部件，且合并连续改动，避免每次点选都全量重绘部件。
+    fun update(refreshWidgets: Boolean = false, transform: (AppSettings) -> AppSettings) {
         SettingsStore.update(context, transform)
-        WidgetUpdater.refreshAll(context)
+        if (refreshWidgets) {
+            widgetRefreshJob?.cancel()
+            widgetRefreshJob = scope.launch {
+                delay(500)
+                WidgetUpdater.refreshAll(context)
+            }
+        }
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -206,11 +218,11 @@ fun SettingsScreen(
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         for (mode in NightMode.entries) {
                             FilterChip(
                                 selected = settings.nightMode == mode,
-                                onClick = { update { it.copy(nightMode = mode) } },
+                                onClick = { update(refreshWidgets = true) { it.copy(nightMode = mode) } },
                                 label = { Text(mode.label) },
                                 shape = RoundedCornerShape(percent = 50),
                             )
@@ -223,7 +235,7 @@ fun SettingsScreen(
                         label = "农历",
                         description = "月格农历小字",
                         checked = settings.showLunar,
-                        onCheckedChange = { update { s -> s.copy(showLunar = it) } },
+                        onCheckedChange = { update(refreshWidgets = true) { s -> s.copy(showLunar = it) } },
                     )
                     SwitchRow(
                         label = "黄历",
@@ -235,92 +247,48 @@ fun SettingsScreen(
                         label = "节日与节假日",
                         description = "节日/节气小字、休·班角标、议程节日卡",
                         checked = settings.showFestival,
-                        onCheckedChange = { update { s -> s.copy(showFestival = it) } },
+                        onCheckedChange = { update(refreshWidgets = true) { s -> s.copy(showFestival = it) } },
                     )
                     SwitchRow(
                         label = "周数",
                         description = "月视图左侧周数",
                         checked = settings.showWeekNumber,
-                        onCheckedChange = { update { s -> s.copy(showWeekNumber = it) } },
+                        onCheckedChange = { update(refreshWidgets = true) { s -> s.copy(showWeekNumber = it) } },
                     )
-                    Spacer(Modifier.padding(top = 6.dp))
-                    Text(
-                        "一周从哪天开始",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
+                    OptionRow(
+                        label = "一周从哪天开始",
+                        value = firstDayLabel(settings.firstDayOfWeek),
+                        onClick = { choiceDialog = "firstDay" },
                     )
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (day in AppSettings.FIRST_DAY_OPTIONS) {
-                            FilterChip(
-                                selected = settings.firstDayOfWeek == day,
-                                onClick = { update { it.copy(firstDayOfWeek = day) } },
-                                label = { Text(firstDayLabel(day)) },
-                                shape = RoundedCornerShape(percent = 50),
-                            )
-                        }
-                    }
                 }
 
                 SettingsCard(title = "提醒规则") {
-                    Text(
-                        "新建事件默认提醒",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
+                    OptionRow(
+                        label = "新建事件默认提醒",
+                        value = if (settings.defaultReminderMinutes < 0) {
+                            "不提醒"
+                        } else {
+                            reminderLabel(settings.defaultReminderMinutes)
+                        },
+                        onClick = { choiceDialog = "reminder" },
                     )
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (minutes in AppSettings.REMINDER_OPTIONS) {
-                            FilterChip(
-                                selected = settings.defaultReminderMinutes == minutes,
-                                onClick = {
-                                    update { it.copy(defaultReminderMinutes = minutes) }
-                                },
-                                label = {
-                                    Text(if (minutes < 0) "不提醒" else reminderLabel(minutes))
-                                },
-                                shape = RoundedCornerShape(percent = 50),
-                            )
-                        }
-                    }
-                    Spacer(Modifier.padding(top = 6.dp))
-                    Text(
-                        "新建生日/纪念/倒计时默认提前",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
+                    OptionRow(
+                        label = "生日/纪念/倒计时默认提前",
+                        value = if (settings.specialRemindDaysBefore == 0) {
+                            "当天"
+                        } else {
+                            "提前 ${settings.specialRemindDaysBefore} 天"
+                        },
+                        onClick = { choiceDialog = "specialDays" },
                     )
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (days in AppSettings.SPECIAL_DAYS_OPTIONS) {
-                            FilterChip(
-                                selected = settings.specialRemindDaysBefore == days,
-                                onClick = {
-                                    update { it.copy(specialRemindDaysBefore = days) }
-                                },
-                                label = { Text(if (days == 0) "当天" else "提前 $days 天") },
-                                shape = RoundedCornerShape(percent = 50),
-                            )
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            "默认提醒时刻",
-                            fontSize = 15.sp,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = { showSpecialTimePicker = true }) {
-                            Text(
-                                "%02d:%02d".format(
-                                    settings.specialRemindMinuteOfDay / 60,
-                                    settings.specialRemindMinuteOfDay % 60,
-                                ),
-                            )
-                        }
-                    }
+                    OptionRow(
+                        label = "默认提醒时刻",
+                        value = "%02d:%02d".format(
+                            settings.specialRemindMinuteOfDay / 60,
+                            settings.specialRemindMinuteOfDay % 60,
+                        ),
+                        onClick = { showSpecialTimePicker = true },
+                    )
                 }
 
                 SettingsCard(title = "ics 导入导出") {
@@ -343,22 +311,12 @@ fun SettingsScreen(
                             shape = RoundedCornerShape(percent = 50),
                         ) { Text("授权日历") }
                     } else {
-                        Text(
-                            "导入到",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
+                        OptionRow(
+                            label = "导入到",
+                            value = writable.firstOrNull { it.id == importCalendarId }
+                                ?.displayName ?: "未选择",
+                            onClick = { choiceDialog = "importCalendar" },
                         )
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            for (calendar in writable) {
-                                FilterChip(
-                                    selected = importCalendarId == calendar.id,
-                                    onClick = { importCalendarId = calendar.id },
-                                    label = { Text(calendar.displayName) },
-                                    shape = RoundedCornerShape(percent = 50),
-                                )
-                            }
-                        }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Button(
@@ -389,6 +347,62 @@ fun SettingsScreen(
                 }
                 Spacer(Modifier.padding(bottom = 24.dp))
             }
+        }
+    }
+
+    when (choiceDialog) {
+        "firstDay" -> ChoiceDialog(
+            title = "一周从哪天开始",
+            options = AppSettings.FIRST_DAY_OPTIONS.map { firstDayLabel(it) },
+            selectedIndex = AppSettings.FIRST_DAY_OPTIONS.indexOf(settings.firstDayOfWeek),
+            onDismiss = { choiceDialog = null },
+            onPick = { index ->
+                update(refreshWidgets = true) {
+                    it.copy(firstDayOfWeek = AppSettings.FIRST_DAY_OPTIONS[index])
+                }
+                choiceDialog = null
+            },
+        )
+        "reminder" -> ChoiceDialog(
+            title = "新建事件默认提醒",
+            options = AppSettings.REMINDER_OPTIONS.map {
+                if (it < 0) "不提醒" else reminderLabel(it)
+            },
+            selectedIndex = AppSettings.REMINDER_OPTIONS
+                .indexOf(settings.defaultReminderMinutes),
+            onDismiss = { choiceDialog = null },
+            onPick = { index ->
+                update { it.copy(defaultReminderMinutes = AppSettings.REMINDER_OPTIONS[index]) }
+                choiceDialog = null
+            },
+        )
+        "specialDays" -> ChoiceDialog(
+            title = "生日/纪念/倒计时默认提前",
+            options = AppSettings.SPECIAL_DAYS_OPTIONS.map {
+                if (it == 0) "当天" else "提前 $it 天"
+            },
+            selectedIndex = AppSettings.SPECIAL_DAYS_OPTIONS
+                .indexOf(settings.specialRemindDaysBefore),
+            onDismiss = { choiceDialog = null },
+            onPick = { index ->
+                update {
+                    it.copy(specialRemindDaysBefore = AppSettings.SPECIAL_DAYS_OPTIONS[index])
+                }
+                choiceDialog = null
+            },
+        )
+        "importCalendar" -> {
+            val writable = calendars.filter { it.canCreate }
+            ChoiceDialog(
+                title = "导入到",
+                options = writable.map { it.displayName },
+                selectedIndex = writable.indexOfFirst { it.id == importCalendarId },
+                onDismiss = { choiceDialog = null },
+                onPick = { index ->
+                    importCalendarId = writable[index].id
+                    choiceDialog = null
+                },
+            )
         }
     }
 
@@ -472,4 +486,78 @@ private fun SwitchRow(
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
+}
+
+/** 设置摘要行：左标签右当前值，点开选择弹窗，替代平铺的芯片墙。 */
+@Composable
+private fun OptionRow(label: String, value: String, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            label,
+            fontSize = 15.sp,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            value,
+            fontSize = 14.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Icon(
+            Icons.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun ChoiceDialog(
+    title: String,
+    options: List<String>,
+    selectedIndex: Int,
+    onDismiss: () -> Unit,
+    onPick: (Int) -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(28.dp),
+        title = { Text(title, fontWeight = FontWeight.Bold) },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+        text = {
+            Column {
+                options.forEachIndexed { index, option ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onPick(index) }
+                            .padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            option,
+                            fontSize = 15.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (index == selectedIndex) {
+                            Icon(
+                                Icons.Filled.Check,
+                                contentDescription = "已选",
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+    )
 }

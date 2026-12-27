@@ -8,7 +8,12 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.minglaiyo.calendar.data.CalendarEvent
 import io.github.minglaiyo.calendar.data.CalendarRepository
+import io.github.minglaiyo.calendar.data.SpecialDayRepository
 import io.github.minglaiyo.calendar.domain.CalendarDates
+import io.github.minglaiyo.calendar.domain.SpecialDay
+import io.github.minglaiyo.calendar.domain.SpecialDays
+import io.github.minglaiyo.calendar.domain.SpecialOccurrence
+import io.github.minglaiyo.calendar.lunar.LunarCalendar
 import java.time.LocalDate
 import java.time.YearMonth
 import kotlinx.coroutines.Dispatchers
@@ -37,6 +42,8 @@ data class HomeUiState(
     val searchQuery: String = "",
     val searchResults: List<CalendarEvent> = emptyList(),
     val searching: Boolean = false,
+    /** 生日/纪念日/倒计时发生表（月格标记 + 议程卡片，本地存储与日历权限无关）。 */
+    val specialsByDate: Map<LocalDate, List<SpecialOccurrence>> = emptyMap(),
 ) {
     val today: LocalDate get() = LocalDate.now()
 }
@@ -51,6 +58,7 @@ data class HomeUiState(
 class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = CalendarRepository(application)
+    private val specialDayRepository = SpecialDayRepository(application)
 
     /**
      * 月 pager 的页码原点（第 240 页对应的月份）。放在 ViewModel 里跨旋转稳定；
@@ -203,10 +211,6 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun refresh() {
         val state = _uiState.value
-        if (!state.permissionGranted) {
-            _uiState.update { it.copy(loading = false) }
-            return
-        }
         val from = minOf(
             CalendarDates.monthGrid(state.visibleMonth.minusMonths(1)).first(),
             state.selectedDate,
@@ -215,6 +219,11 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             CalendarDates.monthGrid(state.visibleMonth.plusMonths(1)).last(),
             state.selectedDate.plusDays(45),
         )
+        refreshSpecials(from, to)
+        if (!state.permissionGranted) {
+            _uiState.update { it.copy(loading = false) }
+            return
+        }
         _uiState.update { it.copy(loading = true) }
         // 快速滑月时取消上一轮查询，避免旧窗口结果后到、覆盖新窗口。
         refreshJob?.cancel()
@@ -241,5 +250,32 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         if (state.viewMode == CalendarViewMode.YEAR) loadYearEventDates()
+    }
+
+    /** 生日/纪念/倒计时增删后调用：重算当前窗口的发生表。 */
+    fun refreshSpecials() {
+        val state = _uiState.value
+        val from = minOf(
+            CalendarDates.monthGrid(state.visibleMonth.minusMonths(1)).first(),
+            state.selectedDate,
+        )
+        val to = maxOf(
+            CalendarDates.monthGrid(state.visibleMonth.plusMonths(1)).last(),
+            state.selectedDate.plusDays(45),
+        )
+        refreshSpecials(from, to)
+    }
+
+    private fun refreshSpecials(from: LocalDate, to: LocalDate) {
+        val days: List<SpecialDay> = specialDayRepository.load()
+        val occurrences = SpecialDays.occurrencesBetween(
+            days,
+            from,
+            to,
+            LunarCalendar::lunarToSolar,
+        )
+        _uiState.update {
+            it.copy(specialsByDate = occurrences.groupBy { occurrence -> occurrence.date })
+        }
     }
 }

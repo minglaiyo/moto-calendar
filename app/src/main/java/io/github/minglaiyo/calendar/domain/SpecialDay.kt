@@ -1,0 +1,272 @@
+package io.github.minglaiyo.calendar.domain
+
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.temporal.ChronoUnit
+
+/** 独立于系统事件的特殊日类型（原版 ReminderList 的生日/纪念日/倒计时）。 */
+enum class SpecialKind { BIRTHDAY, ANNIVERSARY, COUNTDOWN }
+
+/**
+ * 日期基准：公历 / 农历 / 双提醒（公历与农历同日各提醒一次，原版生日双提醒）。
+ * 倒计时只用公历目标日（[SpecialBasis.SOLAR]）。
+ */
+enum class SpecialBasis { SOLAR, LUNAR, BOTH }
+
+/**
+ * 一条生日/纪念日/倒计时，本地存储（不进系统 CalendarProvider）。
+ *
+ * - [year] 起始年份（出生/纪念起始年），null 表示不记年份（不显示年龄/周年数）；
+ *   倒计时为目标年份，恒有值。
+ * - [month]/[day] 公历月日；[lunarMonth]/[lunarDay]/[lunarLeap] 农历月日。
+ *   新建时由所选公历日期换算同时存下两套，之后每年各自推算，
+ *   双提醒因此不依赖起始年份也能算。
+ * - [remindDaysBefore] 提前天数（0=当天），[remindMinuteOfDay] 提醒时刻（分钟）。
+ */
+data class SpecialDay(
+    val id: Long,
+    val kind: SpecialKind,
+    val name: String,
+    val basis: SpecialBasis,
+    val year: Int?,
+    val month: Int,
+    val day: Int,
+    val lunarMonth: Int,
+    val lunarDay: Int,
+    val lunarLeap: Boolean,
+    /** 起始农历年（农历发生的年龄/周年按此算，与公历起始年可能差一年）。 */
+    val lunarYear: Int? = null,
+    val remindDaysBefore: Int = 0,
+    val remindMinuteOfDay: Int = 9 * 60,
+    val note: String = "",
+) {
+    val isCountdown: Boolean get() = kind == SpecialKind.COUNTDOWN
+}
+
+/** 一次发生：公历日期 + 是否农历那次 + 该次的年龄/周年数（不记年份为 null）。 */
+data class SpecialOccurrence(
+    val day: SpecialDay,
+    val date: LocalDate,
+    val lunar: Boolean,
+    val years: Int?,
+)
+
+/**
+ * 农历→公历换算注入点：生产走 ICU（LunarCalendar.lunarToSolar），
+ * 单测注入假实现。返回 null 表示该年无此农历日（调用方跳过该年）。
+ */
+typealias LunarToSolar = (year: Int, month: Int, day: Int, leap: Boolean) -> LocalDate?
+
+object SpecialDays {
+
+    /** 公历某年月日，月末钳制（2 月 29 日在平年落 2 月 28 日）。 */
+    fun solarInYear(year: Int, month: Int, day: Int): LocalDate {
+        val first = LocalDate.of(year, month, 1)
+        return first.withDayOfMonth(minOf(day, first.lengthOfMonth()))
+    }
+
+    /** 某一年内的全部发生（双提醒最多两次，倒计时只有目标年一次）。 */
+    fun occurrencesInYear(
+        day: SpecialDay,
+        year: Int,
+        lunarToSolar: LunarToSolar,
+    ): List<SpecialOccurrence> {
+        if (day.isCountdown) {
+            if (year != day.year) return emptyList()
+            return listOf(
+                SpecialOccurrence(day, solarInYear(year, day.month, day.day), false, null),
+            )
+        }
+        val result = mutableListOf<SpecialOccurrence>()
+        if (day.basis == SpecialBasis.SOLAR || day.basis == SpecialBasis.BOTH) {
+            result += SpecialOccurrence(
+                day,
+                solarInYear(year, day.month, day.day),
+                lunar = false,
+                years = day.year?.let { year - it },
+            )
+        }
+        if (day.basis == SpecialBasis.LUNAR || day.basis == SpecialBasis.BOTH) {
+            lunarToSolar(year, day.lunarMonth, day.lunarDay, day.lunarLeap)?.let { date ->
+                // 农历年末可能落到次年公历 1 月，仍算该农历年的这次；
+                // 年龄按起始农历年算（春节前出生时与公历起始年差一年）。
+                result += SpecialOccurrence(
+                    day,
+                    date,
+                    lunar = true,
+                    years = (day.lunarYear ?: day.year)?.let { year - it },
+                )
+            }
+        }
+        return result.sortedBy { it.date }
+    }
+
+    /** [from]..[to] 闭区间内的发生（月视图标记/议程用），按日期排序。 */
+    fun occurrencesBetween(
+        days: List<SpecialDay>,
+        from: LocalDate,
+        to: LocalDate,
+        lunarToSolar: LunarToSolar,
+    ): List<SpecialOccurrence> {
+        if (to.isBefore(from)) return emptyList()
+        val result = mutableListOf<SpecialOccurrence>()
+        for (day in days) {
+            // 农历年末发生可能溢到次年公历，起始年往前多算一年。
+            for (year in (from.year - 1)..to.year) {
+                for (occurrence in occurrencesInYear(day, year, lunarToSolar)) {
+                    if (!occurrence.date.isBefore(from) && !occurrence.date.isAfter(to)) {
+                        result += occurrence
+                    }
+                }
+            }
+        }
+        return result.sortedWith(
+            compareBy<SpecialOccurrence> { it.date }.thenBy { it.day.name },
+        )
+    }
+
+    /** [from] 当天或之后最近一次发生；倒计时已过返回 null。 */
+    fun nextOccurrence(
+        day: SpecialDay,
+        from: LocalDate,
+        lunarToSolar: LunarToSolar,
+    ): SpecialOccurrence? {
+        if (day.isCountdown) {
+            val target = solarInYear(day.year ?: return null, day.month, day.day)
+            return if (target.isBefore(from)) {
+                null
+            } else {
+                SpecialOccurrence(day, target, lunar = false, years = null)
+            }
+        }
+        // 双提醒/农历年末溢出：从去年扫到后两年足够覆盖最近一次。
+        return ((from.year - 1)..(from.year + 2))
+            .flatMap { occurrencesInYear(day, it, lunarToSolar) }
+            .filter { !it.date.isBefore(from) }
+            .minByOrNull { it.date }
+    }
+
+    /** 倒计时目标日（非倒计时返回 null）。 */
+    fun countdownTarget(day: SpecialDay): LocalDate? =
+        if (day.isCountdown && day.year != null) {
+            solarInYear(day.year, day.month, day.day)
+        } else {
+            null
+        }
+
+    /** 倒计时剩余天数：正数未到、0 当天、负数已过。 */
+    fun countdownDaysLeft(day: SpecialDay, today: LocalDate): Long? =
+        countdownTarget(day)?.let { ChronoUnit.DAYS.between(today, it) }
+
+    /**
+     * 下一次提醒触发时刻（发生日提前 [SpecialDay.remindDaysBefore] 天的提醒时刻），
+     * 严格晚于 [now]；无下一次（倒计时提醒已过）返回 null。
+     * 当天提醒时刻已过但发生日未到时不再补发，等下一次发生。
+     */
+    fun nextReminderAt(
+        day: SpecialDay,
+        now: LocalDateTime,
+        lunarToSolar: LunarToSolar,
+    ): LocalDateTime? {
+        val time = LocalTime.of(
+            (day.remindMinuteOfDay / 60).coerceIn(0, 23),
+            (day.remindMinuteOfDay % 60).coerceIn(0, 59),
+        )
+        // 从今天往后逐次发生找第一个触发时刻在未来的（提前量最大 30 天，
+        // 故发生日扫描起点只需覆盖 now 之后）。
+        var cursor = now.toLocalDate()
+        repeat(4) {
+            val occurrence = nextOccurrence(day, cursor, lunarToSolar) ?: return null
+            val trigger = occurrence.date
+                .minusDays(day.remindDaysBefore.toLong())
+                .atTime(time)
+            if (trigger.isAfter(now)) return trigger
+            cursor = occurrence.date.plusDays(1)
+        }
+        return null
+    }
+
+    /** 发生文案：生日「29岁」、纪念日「5周年」、不记年份/倒计时为空。 */
+    fun yearsLabel(occurrence: SpecialOccurrence): String {
+        val years = occurrence.years ?: return ""
+        if (years < 0) return ""
+        return when (occurrence.day.kind) {
+            SpecialKind.BIRTHDAY -> if (years == 0) "出生" else "${years}岁"
+            SpecialKind.ANNIVERSARY -> if (years == 0) "起始日" else "${years}周年"
+            SpecialKind.COUNTDOWN -> ""
+        }
+    }
+
+    fun kindLabel(kind: SpecialKind): String = when (kind) {
+        SpecialKind.BIRTHDAY -> "生日"
+        SpecialKind.ANNIVERSARY -> "纪念日"
+        SpecialKind.COUNTDOWN -> "倒计时"
+    }
+
+    fun basisLabel(basis: SpecialBasis): String = when (basis) {
+        SpecialBasis.SOLAR -> "公历"
+        SpecialBasis.LUNAR -> "农历"
+        SpecialBasis.BOTH -> "双提醒"
+    }
+
+    // ---- 本地存储序列化（纯字符串，免引入 JSON 依赖，可单测往返） ----
+
+    private fun escape(value: String): String = value
+        .replace("%", "%25")
+        .replace("|", "%7C")
+        .replace("\n", "%0A")
+        .replace("\r", "%0D")
+
+    private fun unescape(value: String): String = value
+        .replace("%0D", "\r")
+        .replace("%0A", "\n")
+        .replace("%7C", "|")
+        .replace("%25", "%")
+
+    fun encode(days: List<SpecialDay>): String = days.joinToString("\n") { day ->
+        listOf(
+            day.id.toString(),
+            day.kind.name,
+            escape(day.name),
+            day.basis.name,
+            day.year?.toString() ?: "",
+            day.month.toString(),
+            day.day.toString(),
+            day.lunarMonth.toString(),
+            day.lunarDay.toString(),
+            if (day.lunarLeap) "1" else "0",
+            day.remindDaysBefore.toString(),
+            day.remindMinuteOfDay.toString(),
+            escape(day.note),
+            day.lunarYear?.toString() ?: "",
+        ).joinToString("|")
+    }
+
+    /** 解析失败的行跳过（存储损坏时不拖垮整表）。 */
+    fun decode(text: String): List<SpecialDay> {
+        if (text.isBlank()) return emptyList()
+        return text.lineSequence().mapNotNull { line ->
+            val parts = line.split("|")
+            if (parts.size != 14) return@mapNotNull null
+            runCatching {
+                SpecialDay(
+                    id = parts[0].toLong(),
+                    kind = SpecialKind.valueOf(parts[1]),
+                    name = unescape(parts[2]),
+                    basis = SpecialBasis.valueOf(parts[3]),
+                    year = parts[4].toIntOrNull(),
+                    month = parts[5].toInt(),
+                    day = parts[6].toInt(),
+                    lunarMonth = parts[7].toInt(),
+                    lunarDay = parts[8].toInt(),
+                    lunarLeap = parts[9] == "1",
+                    remindDaysBefore = parts[10].toInt(),
+                    remindMinuteOfDay = parts[11].toInt(),
+                    note = unescape(parts[12]),
+                    lunarYear = parts[13].toIntOrNull(),
+                )
+            }.getOrNull()
+        }.toList()
+    }
+}

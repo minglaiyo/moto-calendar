@@ -70,6 +70,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.minglaiyo.calendar.data.CalendarEvent
 import io.github.minglaiyo.calendar.domain.CalendarDates
+import io.github.minglaiyo.calendar.domain.SpecialDays
+import io.github.minglaiyo.calendar.domain.SpecialOccurrence
 import io.github.minglaiyo.calendar.lunar.LunarCalendar
 import io.github.minglaiyo.calendar.ui.theme.CalendarColors
 import java.time.Instant
@@ -215,6 +217,13 @@ fun HomeScreen(
             )
             return
         }
+        "specials" -> {
+            SpecialDaysScreen(
+                onBack = { screen = "home" },
+                onChanged = { viewModel.refreshSpecials() },
+            )
+            return
+        }
         "search" -> {
             SearchScreen(
                 state = state,
@@ -292,6 +301,7 @@ fun HomeScreen(
                 onToggleCollapsed = viewModel::toggleCollapsed,
                 onSearch = { screen = "search" },
                 onSetViewMode = viewModel::setViewMode,
+                onOpenSpecials = { screen = "specials" },
             )
             if (state.viewMode == CalendarViewMode.WEEK) {
                 WeekView(
@@ -367,6 +377,7 @@ private fun TopBar(
     onToggleCollapsed: () -> Unit,
     onSearch: () -> Unit,
     onSetViewMode: (CalendarViewMode) -> Unit,
+    onOpenSpecials: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Row(
@@ -421,6 +432,13 @@ private fun TopBar(
                         },
                     )
                 }
+                DropdownMenuItem(
+                    text = { Text("生日 · 纪念 · 倒计时") },
+                    onClick = {
+                        menuOpen = false
+                        onOpenSpecials()
+                    },
+                )
                 if (state.viewMode == CalendarViewMode.MONTH) {
                     DropdownMenuItem(
                         text = { Text(if (state.collapsed) "展开月视图" else "折叠为周条") },
@@ -561,6 +579,7 @@ private fun DayCell(
     val eve = remember(date) { LunarCalendar.isEve(date) }
     val festival = LunarCalendar.isFestival(lunar, eve)
     val hasEvents = !state.eventsByDate[date].isNullOrEmpty()
+    val hasSpecials = !state.specialsByDate[date].isNullOrEmpty()
     val dark = isSystemInDarkTheme()
     val festivalColor = if (dark) CalendarColors.festivalDark else CalendarColors.festival
 
@@ -619,19 +638,32 @@ private fun DayCell(
                 MaterialTheme.colorScheme.onSurfaceVariant
             },
         )
-        Box(
-            modifier = Modifier
-                .padding(top = 3.dp)
-                .size(5.dp)
-                .clip(CircleShape)
-                .background(
-                    if (hasEvents) {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    } else {
-                        Color.Transparent
-                    },
-                ),
-        )
+        // 事件灰点 + 生日纪念橙点并排（原版月格标记思路）。
+        Row(
+            modifier = Modifier.padding(top = 3.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (hasEvents) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            Color.Transparent
+                        },
+                    ),
+            )
+            if (hasSpecials) {
+                Box(
+                    modifier = Modifier
+                        .size(5.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFFB8C00)),
+                )
+            }
+        }
     }
 }
 
@@ -674,11 +706,16 @@ private fun Agenda(
     modifier: Modifier = Modifier,
 ) {
     val events = state.eventsByDate[state.selectedDate].orEmpty()
+    val specials = state.specialsByDate[state.selectedDate].orEmpty()
     LazyColumn(
         modifier = modifier.fillMaxWidth(),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        // 生日/纪念/倒计时卡片与日历权限无关，始终显示在议程最前。
+        items(specials, key = { "special-${it.day.id}-${it.lunar}" }) { occurrence ->
+            SpecialOccurrenceCard(occurrence)
+        }
         if (!state.permissionGranted) {
             item {
                 Card(
@@ -707,7 +744,7 @@ private fun Agenda(
                     }
                 }
             }
-        } else if (events.isEmpty()) {
+        } else if (events.isEmpty() && specials.isEmpty()) {
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -731,6 +768,54 @@ private fun Agenda(
         }
     }
 }
+
+@Composable
+private fun SpecialOccurrenceCard(occurrence: SpecialOccurrence) {
+    val day = occurrence.day
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(28.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surface,
+        ),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 24.dp, vertical = 20.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    day.name,
+                    fontSize = 18.sp,
+                    lineHeight = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    specialCountdownLabel(day, LocalDate.now()),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFFFB8C00),
+                )
+            }
+            val years = SpecialDays.yearsLabel(occurrence)
+            Text(
+                listOf(
+                    SpecialDays.kindLabel(day.kind),
+                    if (occurrence.lunar) "农历" else "公历",
+                    years,
+                    specialDateLabel(day),
+                ).filter { it.isNotBlank() }.joinToString(" · "),
+                fontSize = 15.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        }
+    }
+}
+
 
 @Composable
 internal fun EventCard(event: CalendarEvent, onClick: () -> Unit) {

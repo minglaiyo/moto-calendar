@@ -5,11 +5,12 @@ import android.icu.util.TimeZone
 import java.time.LocalDate
 import java.time.ZoneId
 
-/** 一天的农历信息。[month] 1..12，[day] 1..30，[isLeapMonth] 闰月。 */
+/** 一天的农历信息。[month] 1..12，[day] 1..30，[isLeapMonth] 闰月，[year] 农历年。 */
 data class LunarDate(
     val month: Int,
     val day: Int,
     val isLeapMonth: Boolean,
+    val year: Int = 0,
 )
 
 /**
@@ -55,7 +56,43 @@ object LunarCalendar {
             month = calendar.get(ChineseCalendar.MONTH) + 1,
             day = calendar.get(ChineseCalendar.DAY_OF_MONTH),
             isLeapMonth = calendar.get(ChineseCalendar.IS_LEAP_MONTH) == 1,
+            year = calendar.get(ChineseCalendar.EXTENDED_YEAR),
         )
+    }
+
+    /**
+     * 农历年月日 → 公历日期（生日/纪念日农历发生推算）。
+     * - 闰月：该年无此闰月时退回同名正月（民间惯例）；
+     * - 农历三十而该月只有廿九时钳到廿九（月末）。
+     * 换算结果与目标农历月不一致（ICU 滚动溢出）时返回 null，调用方跳过该年。
+     */
+    fun lunarToSolar(year: Int, month: Int, day: Int, isLeapMonth: Boolean): LocalDate? {
+        fun convert(leap: Boolean, dayOfMonth: Int): LocalDate? {
+            val calendar = ChineseCalendar(TimeZone.getDefault())
+            calendar.clear()
+            calendar.set(ChineseCalendar.EXTENDED_YEAR, year)
+            calendar.set(ChineseCalendar.MONTH, month - 1)
+            calendar.set(ChineseCalendar.IS_LEAP_MONTH, if (leap) 1 else 0)
+            calendar.set(ChineseCalendar.DAY_OF_MONTH, dayOfMonth)
+            // 正午锚定，避开午夜/DST 边界。
+            calendar.set(ChineseCalendar.HOUR_OF_DAY, 12)
+            val date = java.time.Instant.ofEpochMilli(calendar.timeInMillis)
+                .atZone(ZoneId.systemDefault())
+                .toLocalDate()
+            val back = from(date)
+            val monthMatches = back.month == month &&
+                back.year == year &&
+                (!leap || back.isLeapMonth)
+            return if (monthMatches) date else null
+        }
+        // 先按目标日试，溢出（三十→下月初一）则钳到廿九再试。
+        convert(isLeapMonth, day)?.let { return it }
+        if (day > 29) convert(isLeapMonth, 29)?.let { return it }
+        if (isLeapMonth) {
+            convert(false, day)?.let { return it }
+            if (day > 29) convert(false, 29)?.let { return it }
+        }
+        return null
     }
 
     fun monthName(month: Int, isLeapMonth: Boolean): String {

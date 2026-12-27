@@ -1,0 +1,1142 @@
+package io.github.minglaiyo.calendar.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberTimePickerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.minglaiyo.calendar.data.EventDetail
+import io.github.minglaiyo.calendar.domain.EventDraft
+import io.github.minglaiyo.calendar.domain.REMINDER_PRESETS
+import io.github.minglaiyo.calendar.domain.RepeatEnd
+import io.github.minglaiyo.calendar.domain.RepeatFreq
+import io.github.minglaiyo.calendar.domain.formatDate
+import io.github.minglaiyo.calendar.domain.reminderLabel
+import io.github.minglaiyo.calendar.ui.theme.CalendarColors
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+
+private val EVENT_COLORS: List<Int> = listOf(
+    0xFFE53935, 0xFFFB8C00, 0xFFF9A825, 0xFF9EC73D, 0xFF43A047,
+    0xFF00ACC1, 0xFF1E88E5, 0xFF5E35B1, 0xFFD81B60, 0xFF6D4C41, 0xFF757575,
+).map { it.toInt() }
+
+private val TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+
+/** 顶栏：返回 + 标题 + 右侧操作，全圆角无直角。 */
+@Composable
+private fun ScreenTopBar(
+    title: String,
+    onBack: () -> Unit,
+    actions: @Composable () -> Unit = {},
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 8.dp, end = 16.dp, top = 16.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = onBack) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+        }
+        Text(
+            text = title,
+            fontSize = 22.sp,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+        )
+        actions()
+    }
+}
+
+@Composable
+private fun SectionCard(content: @Composable () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(28.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun InfoRow(label: String, value: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.width(72.dp),
+        )
+        Text(
+            value,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun ClickRow(label: String, value: String, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(vertical = 12.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.width(72.dp),
+        )
+        Text(
+            value,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+        )
+        Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 18.sp)
+    }
+}
+
+@Composable
+private fun ColorDot(color: Int?, size: Int = 14) {
+    Box(
+        modifier = Modifier
+            .size(size.dp)
+            .clip(CircleShape)
+            .background(color?.let { Color(it) } ?: CalendarColors.accent),
+    )
+}
+
+private fun detailTimeLabel(
+    detail: EventDetail,
+    instanceBeginMillis: Long,
+    instanceEndMillis: Long,
+): String {
+    val zone = if (detail.allDay) ZoneOffset.UTC else ZoneId.systemDefault()
+    val begin = Instant.ofEpochMilli(instanceBeginMillis).atZone(zone)
+    val end = Instant.ofEpochMilli(instanceEndMillis).atZone(zone)
+    return if (detail.allDay) {
+        val lastDay = end.toLocalDate().minusDays(1).let {
+            if (it.isBefore(begin.toLocalDate())) begin.toLocalDate() else it
+        }
+        if (lastDay == begin.toLocalDate()) {
+            "${formatDate(begin.toLocalDate())} 全天"
+        } else {
+            "${formatDate(begin.toLocalDate())} - ${formatDate(lastDay)} 全天"
+        }
+    } else {
+        val beginText = "${formatDate(begin.toLocalDate())} ${begin.format(TIME_FORMAT)}"
+        val endText = if (end.toLocalDate() == begin.toLocalDate()) {
+            end.format(TIME_FORMAT)
+        } else {
+            "${formatDate(end.toLocalDate())} ${end.format(TIME_FORMAT)}"
+        }
+        "$beginText - $endText"
+    }
+}
+
+/**
+ * 事件详情：从议程卡片点入，显示该实例的时间；重复事件标注系列，
+ * 编辑/删除作用于整个系列（与原版一致）。
+ */
+@Composable
+fun EventDetailScreen(
+    eventId: Long,
+    instanceBeginMillis: Long,
+    instanceEndMillis: Long,
+    viewModel: EventViewModel,
+    onBack: () -> Unit,
+    onEdit: (Long) -> Unit,
+    onDeleted: () -> Unit,
+    onRequestWrite: (String) -> Unit,
+    writeGranted: Boolean,
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    var confirmDelete by remember { mutableStateOf(false) }
+
+    LaunchedEffect(eventId) { viewModel.loadDetail(eventId) }
+    BackHandler(onBack = onBack)
+
+    Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+        ) {
+            val detail = state.detail
+            ScreenTopBar(title = "事件详情", onBack = onBack) {
+                if (detail != null && detail.canModify) {
+                    IconButton(
+                        onClick = {
+                            if (writeGranted) onEdit(eventId) else onRequestWrite("edit")
+                        },
+                    ) {
+                        Icon(Icons.Filled.Edit, contentDescription = "编辑")
+                    }
+                    IconButton(
+                        onClick = {
+                            if (writeGranted) confirmDelete = true else onRequestWrite("delete")
+                        },
+                    ) {
+                        Icon(Icons.Filled.Delete, contentDescription = "删除")
+                    }
+                }
+            }
+            when {
+                state.loading -> Box(
+                    Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) { CircularProgressIndicator() }
+                detail == null -> Text(
+                    state.error ?: "事件不存在",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(24.dp),
+                )
+                else -> Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    SectionCard {
+                        Row(
+                            modifier = Modifier.padding(vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ColorDot(detail.color ?: detail.calendar?.color, size = 16)
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                detail.title.ifBlank { "（无标题）" },
+                                fontSize = 22.sp,
+                                lineHeight = 26.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                        InfoRow(
+                            "时间",
+                            detailTimeLabel(detail, instanceBeginMillis, instanceEndMillis),
+                        )
+                        if (detail.repeat.isRepeating) {
+                            InfoRow("重复", detail.repeat.summary() + "（整个系列）")
+                        }
+                        if (detail.reminders.isNotEmpty()) {
+                            InfoRow(
+                                "提醒",
+                                detail.reminders.joinToString("、") { reminderLabel(it) },
+                            )
+                        }
+                        detail.location?.let { InfoRow("地点", it) }
+                        detail.calendar?.let { calendar ->
+                            InfoRow(
+                                "日历",
+                                listOfNotNull(calendar.displayName, calendar.accountName)
+                                    .joinToString(" · "),
+                            )
+                        }
+                        if (!detail.allDay) {
+                            detail.timeZoneId?.let { InfoRow("时区", it) }
+                        }
+                        if (!detail.canModify) {
+                            InfoRow("权限", "只读日历，不能编辑")
+                        }
+                    }
+                    detail.description?.let { description ->
+                        SectionCard {
+                            Text(
+                                "备注",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 12.dp),
+                            )
+                            Text(
+                                description,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(vertical = 10.dp),
+                            )
+                        }
+                    }
+                    state.error?.let { error ->
+                        Text(error, color = MaterialTheme.colorScheme.error)
+                    }
+                    Spacer(Modifier.height(24.dp))
+                }
+            }
+        }
+    }
+
+    if (confirmDelete) {
+        val repeating = state.detail?.repeat?.isRepeating == true
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("删除事件") },
+            text = {
+                Text(
+                    if (repeating) {
+                        "这是重复事件，删除将移除整个系列，确定吗？"
+                    } else {
+                        "确定删除这个事件吗？"
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDelete = false
+                        viewModel.delete(eventId, onDeleted)
+                    },
+                ) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) { Text("取消") }
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DatePickDialog(
+    initial: LocalDate,
+    onDismiss: () -> Unit,
+    onPick: (LocalDate) -> Unit,
+) {
+    val pickerState = rememberDatePickerState(
+        initialSelectedDateMillis = initial.atStartOfDay(ZoneOffset.UTC)
+            .toInstant().toEpochMilli(),
+    )
+    DatePickerDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    pickerState.selectedDateMillis?.let { millis ->
+                        onPick(
+                            Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate(),
+                        )
+                    }
+                    onDismiss()
+                },
+            ) { Text("确定") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    ) {
+        DatePicker(state = pickerState, showModeToggle = false)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TimePickDialog(
+    initial: LocalTime,
+    onDismiss: () -> Unit,
+    onPick: (LocalTime) -> Unit,
+) {
+    val pickerState = rememberTimePickerState(
+        initialHour = initial.hour,
+        initialMinute = initial.minute,
+        is24Hour = true,
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("选择时间") },
+        text = {
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                TimePicker(state = pickerState)
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    onPick(LocalTime.of(pickerState.hour, pickerState.minute))
+                    onDismiss()
+                },
+            ) { Text("确定") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+@Composable
+private fun ChoiceChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(percent = 50))
+            .background(
+                if (selected) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant
+                },
+            )
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+            color = if (selected) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+        )
+    }
+}
+
+@Composable
+private fun Stepper(value: Int, min: Int, max: Int, onChange: (Int) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        IconButton(
+            onClick = { onChange((value - 1).coerceAtLeast(min)) },
+            enabled = value > min,
+        ) { Text("−", fontSize = 20.sp) }
+        Text(
+            value.toString(),
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.width(36.dp),
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        )
+        IconButton(
+            onClick = { onChange((value + 1).coerceAtMost(max)) },
+            enabled = value < max,
+        ) { Icon(Icons.Filled.Add, contentDescription = "增加") }
+    }
+}
+
+private enum class EditorDialog { NONE, CALENDAR, REPEAT, REMINDER, START_DATE, START_TIME, END_DATE, END_TIME, UNTIL_DATE }
+
+/**
+ * 事件编辑器：新建（eventId == null）/编辑共用。
+ * [sessionKey] 每次打开递增，保证草稿状态不串上一次编辑。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun EventEditorScreen(
+    sessionKey: Int,
+    viewModel: EventViewModel,
+    onBack: () -> Unit,
+    onSaved: (Long, EventDraft) -> Unit,
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val initialDraft = state.editorDraft
+
+    Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+        ) {
+            if (initialDraft == null) {
+                ScreenTopBar(title = "编辑事件", onBack = onBack)
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    if (state.loading) {
+                        CircularProgressIndicator()
+                    } else {
+                        Text(
+                            state.error ?: "加载失败",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                return@Column
+            }
+
+            var draft by remember(sessionKey) {
+                mutableStateOf(viewModel.currentDraft ?: initialDraft)
+            }
+            LaunchedEffect(draft) { viewModel.onDraftChanged(draft) }
+            var dialog by remember(sessionKey) { mutableStateOf(EditorDialog.NONE) }
+            var confirmDiscard by remember(sessionKey) { mutableStateOf(false) }
+            val dirty = draft != initialDraft
+            val validationError = draft.validationError()
+
+            fun tryBack() {
+                if (dirty) confirmDiscard = true else onBack()
+            }
+            BackHandler(onBack = ::tryBack)
+
+            ScreenTopBar(
+                title = if (draft.eventId == null) "新建事件" else "编辑事件",
+                onBack = ::tryBack,
+            ) {
+                Button(
+                    onClick = { viewModel.save(draft) { id -> onSaved(id, draft) } },
+                    enabled = validationError == null && !state.saving,
+                    shape = RoundedCornerShape(percent = 50),
+                ) {
+                    Icon(Icons.Filled.Check, contentDescription = null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (state.saving) "保存中" else "保存")
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (draft.repeat.isRepeating && draft.eventId != null) {
+                    Text(
+                        "重复事件：修改将应用于整个系列",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                state.error?.let { error ->
+                    Text(error, color = MaterialTheme.colorScheme.error)
+                }
+
+                SectionCard {
+                    OutlinedTextField(
+                        value = draft.title,
+                        onValueChange = { draft = draft.copy(title = it) },
+                        label = { Text("标题") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 12.dp),
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "全天",
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Switch(
+                            checked = draft.allDay,
+                            onCheckedChange = { allDay ->
+                                draft = if (allDay) {
+                                    val endDate = if (
+                                        draft.end.toLocalTime() == LocalTime.MIDNIGHT &&
+                                        draft.end.toLocalDate().isAfter(draft.start.toLocalDate())
+                                    ) {
+                                        draft.end.toLocalDate().minusDays(1)
+                                    } else {
+                                        draft.end.toLocalDate()
+                                    }
+                                    draft.copy(
+                                        allDay = true,
+                                        start = draft.start.toLocalDate().atStartOfDay(),
+                                        end = endDate.atStartOfDay(),
+                                    )
+                                } else {
+                                    val start = draft.start.toLocalDate()
+                                        .atTime(LocalTime.of(9, 0))
+                                    val end = draft.end.toLocalDate()
+                                        .atTime(LocalTime.of(10, 0))
+                                    draft.copy(
+                                        allDay = false,
+                                        start = start,
+                                        end = if (end.isAfter(start)) end else start.plusHours(1),
+                                    )
+                                }
+                            },
+                        )
+                    }
+                    ClickRow("开始", formatDate(draft.start.toLocalDate())) {
+                        dialog = EditorDialog.START_DATE
+                    }
+                    if (!draft.allDay) {
+                        ClickRow("开始时间", draft.start.format(TIME_FORMAT)) {
+                            dialog = EditorDialog.START_TIME
+                        }
+                    }
+                    ClickRow("结束", formatDate(draft.end.toLocalDate())) {
+                        dialog = EditorDialog.END_DATE
+                    }
+                    if (!draft.allDay) {
+                        ClickRow("结束时间", draft.end.format(TIME_FORMAT)) {
+                            dialog = EditorDialog.END_TIME
+                        }
+                    }
+                    if (validationError != null && draft.calendarId != null) {
+                        Text(
+                            validationError,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        )
+                    }
+                }
+
+                SectionCard {
+                    ClickRow("重复", draft.repeat.summary()) { dialog = EditorDialog.REPEAT }
+                    if (draft.repeat.customRule == null &&
+                        draft.repeat.freq != RepeatFreq.NONE
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "间隔",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.width(72.dp),
+                            )
+                            Stepper(
+                                value = draft.repeat.interval,
+                                min = 1,
+                                max = 99,
+                                onChange = {
+                                    draft = draft.copy(
+                                        repeat = draft.repeat.copy(interval = it),
+                                    )
+                                },
+                            )
+                            Text(
+                                draft.repeat.freq.unitLabel,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.padding(vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            ChoiceChip("永不结束", draft.repeat.end == RepeatEnd.NEVER) {
+                                draft = draft.copy(
+                                    repeat = draft.repeat.copy(end = RepeatEnd.NEVER),
+                                )
+                            }
+                            ChoiceChip("按次数", draft.repeat.end == RepeatEnd.COUNT) {
+                                draft = draft.copy(
+                                    repeat = draft.repeat.copy(end = RepeatEnd.COUNT),
+                                )
+                            }
+                            ChoiceChip("按日期", draft.repeat.end == RepeatEnd.UNTIL) {
+                                draft = draft.copy(
+                                    repeat = draft.repeat.copy(
+                                        end = RepeatEnd.UNTIL,
+                                        untilDate = draft.repeat.untilDate
+                                            ?: draft.start.toLocalDate().plusMonths(3),
+                                    ),
+                                )
+                            }
+                        }
+                        when (draft.repeat.end) {
+                            RepeatEnd.COUNT -> Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "次数",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.width(72.dp),
+                                )
+                                Stepper(
+                                    value = draft.repeat.count,
+                                    min = 1,
+                                    max = 999,
+                                    onChange = {
+                                        draft = draft.copy(
+                                            repeat = draft.repeat.copy(count = it),
+                                        )
+                                    },
+                                )
+                                Text(
+                                    "次",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            RepeatEnd.UNTIL -> ClickRow(
+                                "截止日期",
+                                draft.repeat.untilDate?.let { formatDate(it) } ?: "未设置",
+                            ) { dialog = EditorDialog.UNTIL_DATE }
+                            RepeatEnd.NEVER -> Unit
+                        }
+                    }
+                }
+
+                SectionCard {
+                    Text(
+                        "提醒",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
+                    )
+                    if (draft.reminders.isEmpty()) {
+                        Text(
+                            "无提醒",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        )
+                    }
+                    for (minutes in draft.reminders.sorted()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                reminderLabel(minutes),
+                                style = MaterialTheme.typography.bodyLarge,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(
+                                onClick = {
+                                    draft = draft.copy(
+                                        reminders = draft.reminders - minutes,
+                                    )
+                                },
+                            ) {
+                                Icon(Icons.Filled.Close, contentDescription = "移除提醒")
+                            }
+                        }
+                    }
+                    TextButton(onClick = { dialog = EditorDialog.REMINDER }) {
+                        Icon(Icons.Filled.Add, contentDescription = null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("添加提醒")
+                    }
+                }
+
+                SectionCard {
+                    val calendar = state.calendars.firstOrNull { it.id == draft.calendarId }
+                    ClickRow(
+                        "日历",
+                        calendar?.let {
+                            listOfNotNull(it.displayName, it.accountName).joinToString(" · ")
+                        } ?: "没有可写的日历",
+                    ) { dialog = EditorDialog.CALENDAR }
+                    Text(
+                        "颜色",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 8.dp, bottom = 8.dp),
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(bottom = 14.dp),
+                    ) {
+                        // 跟随日历颜色
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    calendar?.color?.let { Color(it) }
+                                        ?: CalendarColors.accent,
+                                )
+                                .then(
+                                    if (draft.color == null) {
+                                        Modifier.border(
+                                            2.dp,
+                                            MaterialTheme.colorScheme.onSurface,
+                                            CircleShape,
+                                        )
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                                .clickable(role = Role.Button) {
+                                    draft = draft.copy(color = null)
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                "随",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                            )
+                        }
+                        for (color in EVENT_COLORS) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(color))
+                                    .then(
+                                        if (draft.color == color) {
+                                            Modifier.border(
+                                                2.dp,
+                                                MaterialTheme.colorScheme.onSurface,
+                                                CircleShape,
+                                            )
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                    .clickable(role = Role.Button) {
+                                        draft = draft.copy(color = color)
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (draft.color == color) {
+                                    Icon(
+                                        Icons.Filled.Check,
+                                        contentDescription = "已选颜色",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                SectionCard {
+                    OutlinedTextField(
+                        value = draft.location,
+                        onValueChange = { draft = draft.copy(location = it) },
+                        label = { Text("地点") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 12.dp),
+                    )
+                    OutlinedTextField(
+                        value = draft.description,
+                        onValueChange = { draft = draft.copy(description = it) },
+                        label = { Text("备注") },
+                        minLines = 3,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp),
+                    )
+                }
+                Spacer(Modifier.height(24.dp))
+            }
+
+            when (dialog) {
+                EditorDialog.NONE -> Unit
+                EditorDialog.START_DATE -> DatePickDialog(
+                    initial = draft.start.toLocalDate(),
+                    onDismiss = { dialog = EditorDialog.NONE },
+                    onPick = { date ->
+                        val span = java.time.Duration.between(draft.start, draft.end)
+                        val newStart = LocalDateTime.of(date, draft.start.toLocalTime())
+                        draft = draft.copy(start = newStart, end = newStart.plus(span))
+                    },
+                )
+                EditorDialog.END_DATE -> DatePickDialog(
+                    initial = draft.end.toLocalDate(),
+                    onDismiss = { dialog = EditorDialog.NONE },
+                    onPick = { date ->
+                        draft = draft.copy(
+                            end = LocalDateTime.of(date, draft.end.toLocalTime()),
+                        )
+                    },
+                )
+                EditorDialog.UNTIL_DATE -> DatePickDialog(
+                    initial = draft.repeat.untilDate ?: draft.start.toLocalDate(),
+                    onDismiss = { dialog = EditorDialog.NONE },
+                    onPick = { date ->
+                        draft = draft.copy(repeat = draft.repeat.copy(untilDate = date))
+                    },
+                )
+                EditorDialog.START_TIME -> TimePickDialog(
+                    initial = draft.start.toLocalTime(),
+                    onDismiss = { dialog = EditorDialog.NONE },
+                    onPick = { time ->
+                        val span = java.time.Duration.between(draft.start, draft.end)
+                        val newStart = LocalDateTime.of(draft.start.toLocalDate(), time)
+                        draft = draft.copy(start = newStart, end = newStart.plus(span))
+                    },
+                )
+                EditorDialog.END_TIME -> TimePickDialog(
+                    initial = draft.end.toLocalTime(),
+                    onDismiss = { dialog = EditorDialog.NONE },
+                    onPick = { time ->
+                        draft = draft.copy(
+                            end = LocalDateTime.of(draft.end.toLocalDate(), time),
+                        )
+                    },
+                )
+                EditorDialog.CALENDAR -> AlertDialog(
+                    onDismissRequest = { dialog = EditorDialog.NONE },
+                    title = { Text("选择日历") },
+                    text = {
+                        Column {
+                            val writable = state.calendars.filter { it.canCreate }
+                            if (writable.isEmpty()) {
+                                Text("没有可写的日历，请先在系统里添加日历账号。")
+                            }
+                            for (calendar in writable) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .clickable(role = Role.Button) {
+                                            draft = draft.copy(calendarId = calendar.id)
+                                            dialog = EditorDialog.NONE
+                                        }
+                                        .padding(vertical = 12.dp, horizontal = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    ColorDot(calendar.color)
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            calendar.displayName,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                        )
+                                        calendar.accountName?.let {
+                                            Text(
+                                                it,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    if (calendar.id == draft.calendarId) {
+                                        Icon(Icons.Filled.Check, contentDescription = "当前日历")
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { dialog = EditorDialog.NONE }) { Text("取消") }
+                    },
+                )
+                EditorDialog.REPEAT -> AlertDialog(
+                    onDismissRequest = { dialog = EditorDialog.NONE },
+                    title = { Text("重复") },
+                    text = {
+                        Column {
+                            if (draft.repeat.customRule != null) {
+                                Text(
+                                    "当前是自定义重复规则，选择下方任意一项将替换它。",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(bottom = 8.dp),
+                                )
+                            }
+                            for (freq in RepeatFreq.entries) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .clickable(role = Role.Button) {
+                                            draft = draft.copy(
+                                                repeat = draft.repeat.copy(
+                                                    freq = freq,
+                                                    customRule = null,
+                                                ),
+                                            )
+                                            dialog = EditorDialog.NONE
+                                        }
+                                        .padding(vertical = 12.dp, horizontal = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        freq.label,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (draft.repeat.customRule == null &&
+                                        draft.repeat.freq == freq
+                                    ) {
+                                        Icon(Icons.Filled.Check, contentDescription = "当前重复")
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { dialog = EditorDialog.NONE }) { Text("取消") }
+                    },
+                )
+                EditorDialog.REMINDER -> {
+                    var customMinutes by remember(sessionKey) { mutableStateOf("") }
+                    AlertDialog(
+                        onDismissRequest = { dialog = EditorDialog.NONE },
+                        title = { Text("添加提醒") },
+                        text = {
+                            Column {
+                                for (minutes in REMINDER_PRESETS) {
+                                    if (minutes in draft.reminders) continue
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .clickable(role = Role.Button) {
+                                                draft = draft.copy(
+                                                    reminders = (draft.reminders + minutes)
+                                                        .sorted(),
+                                                )
+                                                dialog = EditorDialog.NONE
+                                            }
+                                            .padding(vertical = 12.dp, horizontal = 8.dp),
+                                    ) {
+                                        Text(
+                                            reminderLabel(minutes),
+                                            style = MaterialTheme.typography.bodyLarge,
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.padding(top = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    OutlinedTextField(
+                                        value = customMinutes,
+                                        onValueChange = { value ->
+                                            customMinutes = value.filter { it.isDigit() }
+                                                .take(6)
+                                        },
+                                        label = { Text("自定义提前分钟") },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(
+                                            keyboardType = KeyboardType.Number,
+                                        ),
+                                        shape = RoundedCornerShape(16.dp),
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Button(
+                                        onClick = {
+                                            val minutes = customMinutes.toIntOrNull()
+                                            if (minutes != null && minutes >= 0) {
+                                                draft = draft.copy(
+                                                    reminders = (draft.reminders + minutes)
+                                                        .distinct().sorted(),
+                                                )
+                                                dialog = EditorDialog.NONE
+                                            }
+                                        },
+                                        enabled = customMinutes.toIntOrNull() != null,
+                                        shape = RoundedCornerShape(percent = 50),
+                                    ) { Text("添加") }
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = { dialog = EditorDialog.NONE }) {
+                                Text("取消")
+                            }
+                        },
+                    )
+                }
+            }
+
+            if (confirmDiscard) {
+                AlertDialog(
+                    onDismissRequest = { confirmDiscard = false },
+                    title = { Text("放弃修改") },
+                    text = { Text("有未保存的修改，确定放弃吗？") },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                confirmDiscard = false
+                                onBack()
+                            },
+                        ) { Text("放弃", color = MaterialTheme.colorScheme.error) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { confirmDiscard = false }) { Text("继续编辑") }
+                    },
+                )
+            }
+        }
+    }
+}

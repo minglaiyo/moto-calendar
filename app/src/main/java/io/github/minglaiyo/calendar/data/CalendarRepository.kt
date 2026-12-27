@@ -2,14 +2,21 @@ package io.github.minglaiyo.calendar.data
 
 import android.Manifest
 import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
 import android.provider.CalendarContract
 import androidx.core.content.ContextCompat
+import io.github.minglaiyo.calendar.domain.EventDraft
+import io.github.minglaiyo.calendar.domain.RepeatState
+import io.github.minglaiyo.calendar.domain.durationString
+import io.github.minglaiyo.calendar.domain.parseDurationMillis
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.ZoneOffset
+import java.util.TimeZone
 
 /** 系统日历里的一条事件实例（重复事件已由 Instances 展开）。 */
 data class CalendarEvent(
@@ -40,9 +47,72 @@ data class CalendarEvent(
     }
 }
 
+/** 一个系统日历账号下的日历（编辑器里选归属用）。 */
+data class CalendarInfo(
+    val id: Long,
+    val displayName: String,
+    val accountName: String?,
+    val color: Int?,
+    val visible: Boolean,
+    val syncEvents: Boolean,
+    val accessLevel: Int,
+    val isPrimary: Boolean,
+) {
+    /** 能否往这个日历新建事件（CONTRIBUTOR 及以上）。 */
+    val canCreate: Boolean
+        get() = accessLevel >= CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR
+
+    /** 能否改/删这个日历里已有的事件（EDITOR 及以上）。 */
+    val canModify: Boolean
+        get() = accessLevel >= CalendarContract.Calendars.CAL_ACCESS_EDITOR
+}
+
+/** 事件详情（Events 原始行，重复事件是整个系列）。 */
+data class EventDetail(
+    val eventId: Long,
+    val calendarId: Long,
+    val title: String,
+    val location: String?,
+    val description: String?,
+    val allDay: Boolean,
+    val startMillis: Long,
+    val endMillis: Long,
+    val timeZoneId: String?,
+    val repeat: RepeatState,
+    /** 提醒提前量（分钟），升序。 */
+    val reminders: List<Int>,
+    val color: Int?,
+    val calendar: CalendarInfo?,
+) {
+    val canModify: Boolean get() = calendar?.canModify == true
+
+    fun toDraft(zone: ZoneId = ZoneId.systemDefault()): EventDraft {
+        val effectiveZone = if (allDay) ZoneOffset.UTC else zone
+        val start = Instant.ofEpochMilli(startMillis).atZone(effectiveZone).toLocalDateTime()
+        val end = Instant.ofEpochMilli(endMillis).atZone(effectiveZone).toLocalDateTime()
+        return EventDraft(
+            eventId = eventId,
+            calendarId = calendarId,
+            title = title,
+            location = location.orEmpty(),
+            description = description.orEmpty(),
+            allDay = allDay,
+            start = start,
+            // 全天 DTEND 不含最后一天，草稿里 end 存含当天的最后一天。
+            end = if (allDay) end.minusDays(1).coerceAtLeast(start) else end,
+            repeat = repeat,
+            reminders = reminders,
+            color = color,
+        )
+    }
+}
+
+private fun LocalDateTime.coerceAtLeast(other: LocalDateTime): LocalDateTime =
+    if (isBefore(other)) other else this
+
 /**
- * 只读系统 CalendarProvider（阶段 0）。用 Instances 查询，
- * 重复事件由系统展开，不自己算 RRULE。
+ * 系统 CalendarProvider 读写。列表走 Instances（重复由系统展开），
+ * 详情/编辑走 Events 原始行（改的是整个重复系列，与原版一致）。
  */
 class CalendarRepository(private val context: Context) {
 
@@ -57,9 +127,7 @@ class CalendarRepository(private val context: Context) {
                 context,
                 Manifest.permission.READ_CALENDAR,
             ) != PackageManager.PERMISSION_GRANTED
-        ) {
-            return emptyList()
-        }
+        ) return emptyList()
         val zone = ZoneId.systemDefault()
         val beginMillis = from.atStartOfDay(zone).toInstant().toEpochMilli()
         val endMillis = to.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
@@ -129,5 +197,312 @@ class CalendarRepository(private val context: Context) {
             return emptyList()
         }
         return events
+    }
+
+    /** 全部日历，主日历/可见/同步的排前面（编辑器默认选第一个可写的）。 */
+    fun queryCalendars(): List<CalendarInfo> {
+        if (ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_CALENDAR,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) return emptyList()
+        val projection = arrayOf(
+            CalendarContract.Calendars._ID,
+            CalendarContract.Calendars.CALENDAR_DISPLAY_NAME,
+            CalendarContract.Calendars.ACCOUNT_NAME,
+            CalendarContract.Calendars.CALENDAR_COLOR,
+            CalendarContract.Calendars.VISIBLE,
+            CalendarContract.Calendars.SYNC_EVENTS,
+            CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL,
+            CalendarContract.Calendars.IS_PRIMARY,
+        )
+        val calendars = mutableListOf<CalendarInfo>()
+        try {
+            context.contentResolver.query(
+                CalendarContract.Calendars.CONTENT_URI,
+                projection,
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    fun intOrNull(column: String): Int? {
+                        val index = cursor.getColumnIndex(column)
+                        return if (index >= 0 && !cursor.isNull(index)) {
+                            cursor.getInt(index)
+                        } else {
+                            null
+                        }
+                    }
+                    calendars += CalendarInfo(
+                        id = cursor.getLong(
+                            cursor.getColumnIndexOrThrow(CalendarContract.Calendars._ID),
+                        ),
+                        displayName = cursor.getString(
+                            cursor.getColumnIndexOrThrow(
+                                CalendarContract.Calendars.CALENDAR_DISPLAY_NAME,
+                            ),
+                        )?.takeIf { it.isNotBlank() } ?: "日历",
+                        accountName = cursor.getString(
+                            cursor.getColumnIndexOrThrow(
+                                CalendarContract.Calendars.ACCOUNT_NAME,
+                            ),
+                        )?.takeIf { it.isNotBlank() },
+                        color = intOrNull(CalendarContract.Calendars.CALENDAR_COLOR)
+                            ?.takeIf { it != 0 },
+                        visible = (intOrNull(CalendarContract.Calendars.VISIBLE) ?: 1) != 0,
+                        syncEvents = (intOrNull(CalendarContract.Calendars.SYNC_EVENTS) ?: 0) != 0,
+                        accessLevel = intOrNull(
+                            CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL,
+                        ) ?: CalendarContract.Calendars.CAL_ACCESS_READ,
+                        isPrimary = (intOrNull(CalendarContract.Calendars.IS_PRIMARY) ?: 0) != 0,
+                    )
+                }
+            }
+        } catch (_: SecurityException) {
+            return emptyList()
+        } catch (_: IllegalArgumentException) {
+            return emptyList()
+        }
+        return calendars.sortedWith(
+            compareByDescending<CalendarInfo> { it.isPrimary }
+                .thenByDescending { it.visible }
+                .thenByDescending { it.syncEvents }
+                .thenBy { it.displayName },
+        )
+    }
+
+    /** 事件详情（系列原始行 + 提醒 + 所属日历）；不存在/无权限返回 null。 */
+    fun queryEvent(eventId: Long): EventDetail? {
+        if (ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_CALENDAR,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) return null
+        val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, eventId)
+        val projection = arrayOf(
+            CalendarContract.Events.CALENDAR_ID,
+            CalendarContract.Events.TITLE,
+            CalendarContract.Events.EVENT_LOCATION,
+            CalendarContract.Events.DESCRIPTION,
+            CalendarContract.Events.ALL_DAY,
+            CalendarContract.Events.DTSTART,
+            CalendarContract.Events.DTEND,
+            CalendarContract.Events.DURATION,
+            CalendarContract.Events.EVENT_TIMEZONE,
+            CalendarContract.Events.RRULE,
+            CalendarContract.Events.EVENT_COLOR,
+        )
+        return try {
+            context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+                if (!cursor.moveToFirst()) return null
+                fun stringOrNull(column: String): String? {
+                    val index = cursor.getColumnIndex(column)
+                    return if (index >= 0) cursor.getString(index) else null
+                }
+                fun longOrNull(column: String): Long? {
+                    val index = cursor.getColumnIndex(column)
+                    return if (index >= 0 && !cursor.isNull(index)) cursor.getLong(index) else null
+                }
+                val calendarId = longOrNull(CalendarContract.Events.CALENDAR_ID) ?: return null
+                val startMillis = longOrNull(CalendarContract.Events.DTSTART) ?: return null
+                val allDay = (longOrNull(CalendarContract.Events.ALL_DAY) ?: 0L) != 0L
+                // 重复事件只有 DURATION 没有 DTEND，结束 = 开始 + 时长。
+                val endMillis = longOrNull(CalendarContract.Events.DTEND)
+                    ?: parseDurationMillis(stringOrNull(CalendarContract.Events.DURATION))
+                        ?.let { startMillis + it }
+                    ?: startMillis + if (allDay) 86_400_000L else 3_600_000L
+                val colorIndex = cursor.getColumnIndex(CalendarContract.Events.EVENT_COLOR)
+                EventDetail(
+                    eventId = eventId,
+                    calendarId = calendarId,
+                    title = stringOrNull(CalendarContract.Events.TITLE).orEmpty(),
+                    location = stringOrNull(CalendarContract.Events.EVENT_LOCATION)
+                        ?.takeIf { it.isNotBlank() },
+                    description = stringOrNull(CalendarContract.Events.DESCRIPTION)
+                        ?.takeIf { it.isNotBlank() },
+                    allDay = allDay,
+                    startMillis = startMillis,
+                    endMillis = endMillis,
+                    timeZoneId = stringOrNull(CalendarContract.Events.EVENT_TIMEZONE),
+                    repeat = RepeatState.parse(stringOrNull(CalendarContract.Events.RRULE)),
+                    reminders = queryReminders(eventId),
+                    color = if (colorIndex >= 0 && !cursor.isNull(colorIndex)) {
+                        cursor.getInt(colorIndex).takeIf { it != 0 }
+                    } else {
+                        null
+                    },
+                    calendar = queryCalendars().firstOrNull { it.id == calendarId },
+                )
+            }
+        } catch (_: SecurityException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    }
+
+    private fun queryReminders(eventId: Long): List<Int> {
+        if (ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_CALENDAR,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) return emptyList()
+        val minutes = mutableListOf<Int>()
+        try {
+            context.contentResolver.query(
+                CalendarContract.Reminders.CONTENT_URI,
+                arrayOf(CalendarContract.Reminders.MINUTES),
+                "${CalendarContract.Reminders.EVENT_ID} = ?",
+                arrayOf(eventId.toString()),
+                "${CalendarContract.Reminders.MINUTES} ASC",
+            )?.use { cursor ->
+                val index = cursor.getColumnIndexOrThrow(CalendarContract.Reminders.MINUTES)
+                while (cursor.moveToNext()) {
+                    if (!cursor.isNull(index)) minutes += cursor.getInt(index)
+                }
+            }
+        } catch (_: SecurityException) {
+            return emptyList()
+        } catch (_: IllegalArgumentException) {
+            return emptyList()
+        }
+        return minutes
+    }
+
+    /**
+     * 保存草稿：新建返回新 id，编辑返回原 id；换了日历则插入新事件再删旧的
+     * （同步日历不允许直接改 CALENDAR_ID），返回新 id。失败返回 null。
+     */
+    fun saveEvent(draft: EventDraft): Long? {
+        if (ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.WRITE_CALENDAR,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) return null
+        val calendarId = draft.calendarId ?: return null
+        if (draft.validationError() != null) return null
+        val values = draft.toContentValues(calendarId)
+        return try {
+            val existingId = draft.eventId
+            when {
+                existingId == null -> insertEvent(values, draft.reminders)
+                else -> {
+                    val current = queryEvent(existingId)
+                    if (current != null && current.calendarId != calendarId) {
+                        val newId = insertEvent(values, draft.reminders) ?: return null
+                        deleteEvent(existingId)
+                        newId
+                    } else {
+                        val uri = ContentUris.withAppendedId(
+                            CalendarContract.Events.CONTENT_URI,
+                            existingId,
+                        )
+                        val updated = context.contentResolver.update(uri, values, null, null)
+                        if (updated <= 0) return null
+                        replaceReminders(existingId, draft.reminders)
+                        existingId
+                    }
+                }
+            }
+        } catch (_: SecurityException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    }
+
+    private fun insertEvent(values: ContentValues, reminders: List<Int>): Long? {
+        if (ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.WRITE_CALENDAR,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) return null
+        val uri = context.contentResolver.insert(CalendarContract.Events.CONTENT_URI, values)
+            ?: return null
+        val id = ContentUris.parseId(uri)
+        replaceReminders(id, reminders)
+        return id
+    }
+
+    /** 提醒整表替换：先删该事件全部提醒再逐条插入（METHOD_ALERT）。 */
+    private fun replaceReminders(eventId: Long, reminders: List<Int>) {
+        if (ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.WRITE_CALENDAR,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) return
+        try {
+            context.contentResolver.delete(
+                CalendarContract.Reminders.CONTENT_URI,
+                "${CalendarContract.Reminders.EVENT_ID} = ?",
+                arrayOf(eventId.toString()),
+            )
+            for (minutes in reminders.distinct()) {
+                val values = ContentValues().apply {
+                    put(CalendarContract.Reminders.EVENT_ID, eventId)
+                    put(CalendarContract.Reminders.MINUTES, minutes)
+                    put(CalendarContract.Reminders.METHOD, CalendarContract.Reminders.METHOD_ALERT)
+                }
+                context.contentResolver.insert(CalendarContract.Reminders.CONTENT_URI, values)
+            }
+        } catch (_: SecurityException) {
+            // 事件本身已保存，提醒失败不回滚（详情页能看到实际提醒）。
+        } catch (_: IllegalArgumentException) {
+        }
+    }
+
+    /** 删除事件（重复事件删整个系列）；成功返回 true。 */
+    fun deleteEvent(eventId: Long): Boolean {
+        if (ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.WRITE_CALENDAR,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) return false
+        return try {
+            val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, eventId)
+            context.contentResolver.delete(uri, null, null) > 0
+        } catch (_: SecurityException) {
+            false
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+    }
+
+    private fun EventDraft.toContentValues(calendarId: Long): ContentValues {
+        val zone = ZoneId.systemDefault()
+        val start = startMillis(zone)
+        val end = endMillis(zone)
+        val rrule = repeat.toRrule(allDay, zone)
+        return ContentValues().apply {
+            put(CalendarContract.Events.CALENDAR_ID, calendarId)
+            put(CalendarContract.Events.TITLE, title.trim())
+            put(CalendarContract.Events.EVENT_LOCATION, location.trim())
+            put(CalendarContract.Events.DESCRIPTION, description.trim())
+            put(CalendarContract.Events.ALL_DAY, if (allDay) 1 else 0)
+            put(CalendarContract.Events.DTSTART, start)
+            // 全天事件时区固定 UTC（Provider 约束），定时事件用系统时区。
+            put(
+                CalendarContract.Events.EVENT_TIMEZONE,
+                if (allDay) "UTC" else TimeZone.getDefault().id,
+            )
+            if (rrule != null) {
+                // 重复事件必须 DURATION + RRULE，DTEND 必须为空。
+                putNull(CalendarContract.Events.DTEND)
+                put(CalendarContract.Events.DURATION, durationString(end - start))
+                put(CalendarContract.Events.RRULE, rrule)
+            } else {
+                put(CalendarContract.Events.DTEND, end)
+                putNull(CalendarContract.Events.DURATION)
+                putNull(CalendarContract.Events.RRULE)
+            }
+            if (color != null) {
+                put(CalendarContract.Events.EVENT_COLOR, color)
+            } else {
+                putNull(CalendarContract.Events.EVENT_COLOR)
+            }
+            // 有提醒时 HAS_ALARM 必须为 1，否则系统不排闹钟。
+            put(CalendarContract.Events.HAS_ALARM, if (reminders.isEmpty()) 0 else 1)
+        }
     }
 }

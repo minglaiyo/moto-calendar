@@ -25,6 +25,7 @@ data class HomeUiState(
     val visibleMonth: YearMonth = YearMonth.now(),
     val collapsed: Boolean = false,
     val permissionGranted: Boolean = false,
+    val writeGranted: Boolean = false,
     val eventsByDate: Map<LocalDate, List<CalendarEvent>> = emptyMap(),
     val loading: Boolean = false,
 ) {
@@ -58,6 +59,10 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 application,
                 Manifest.permission.READ_CALENDAR,
             ) == PackageManager.PERMISSION_GRANTED,
+            writeGranted = ContextCompat.checkSelfPermission(
+                application,
+                Manifest.permission.WRITE_CALENDAR,
+            ) == PackageManager.PERMISSION_GRANTED,
         ),
     )
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
@@ -66,9 +71,11 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         refresh()
     }
 
-    fun onPermissionResult(granted: Boolean) {
-        _uiState.update { it.copy(permissionGranted = granted) }
-        if (granted) refresh()
+    fun onPermissionResult(readGranted: Boolean, writeGranted: Boolean) {
+        _uiState.update {
+            it.copy(permissionGranted = readGranted, writeGranted = writeGranted)
+        }
+        if (readGranted) refresh()
     }
 
     fun selectDate(date: LocalDate) {

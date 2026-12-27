@@ -87,21 +87,109 @@ private const val PAGER_INITIAL = 240
  * 月视图（左右滑月）/折叠周条，拖拽把手切换，下方议程列表，右下 FAB。
  */
 @Composable
-fun HomeScreen(viewModel: HomeViewModel = viewModel()) {
+fun HomeScreen(
+    viewModel: HomeViewModel = viewModel(),
+    eventViewModel: EventViewModel = viewModel(),
+) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
+    // 页面导航：home / detail / editor（eventId<0 表示新建）。
+    var screen by rememberSaveable { mutableStateOf("home") }
+    var detailEventId by rememberSaveable { mutableStateOf(-1L) }
+    var detailBeginMillis by rememberSaveable { mutableStateOf(0L) }
+    var detailEndMillis by rememberSaveable { mutableStateOf(0L) }
+    var editorSession by rememberSaveable { mutableStateOf(0) }
+    // 等写权限批下来再执行的动作：new / edit / delete。
+    var pendingWriteAction by rememberSaveable { mutableStateOf<String?>(null) }
+
+    fun openEditorNew() {
+        detailEventId = -1L
+        editorSession++
+        eventViewModel.prepareNewDraft(state.selectedDate)
+        screen = "editor"
+    }
+    fun openEditorExisting(eventId: Long) {
+        editorSession++
+        eventViewModel.prepareEditDraft(eventId)
+        screen = "editor"
+    }
+
     val permissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted -> viewModel.onPermissionResult(granted) }
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { result ->
+        val read = result[Manifest.permission.READ_CALENDAR] == true ||
+            state.permissionGranted
+        val write = result[Manifest.permission.WRITE_CALENDAR] == true ||
+            state.writeGranted
+        viewModel.onPermissionResult(read, write)
+        val pending = pendingWriteAction
+        pendingWriteAction = null
+        if (write && pending != null) {
+            when (pending) {
+                "new" -> openEditorNew()
+                "edit" -> openEditorExisting(detailEventId)
+                // delete 在详情页再点一次确认，避免授权回来直接删。
+                "delete" -> Unit
+            }
+        } else if (!write && pending != null && screen == "home") {
+            // 详情页没有 SnackbarHost，排队会在回首页时冒出过期提示，故只在首页弹。
+            scope.launch { snackbarHostState.showSnackbar("未授权写入日历") }
+        }
+    }
+    fun requestPermissions() {
+        permissionLauncher.launch(
+            arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR),
+        )
+    }
+    fun requestWrite(action: String) {
+        pendingWriteAction = action
+        requestPermissions()
+    }
 
     // 只自动弹一次授权：拒绝后旋转/重建不再反复弹（议程卡片里仍可手动授权）。
     var permissionRequested by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         if (!state.permissionGranted && !permissionRequested) {
             permissionRequested = true
-            permissionLauncher.launch(Manifest.permission.READ_CALENDAR)
+            requestPermissions()
+        }
+    }
+
+    when (screen) {
+        "detail" -> {
+            EventDetailScreen(
+                eventId = detailEventId,
+                instanceBeginMillis = detailBeginMillis,
+                instanceEndMillis = detailEndMillis,
+                viewModel = eventViewModel,
+                onBack = { screen = "home" },
+                onEdit = { openEditorExisting(it) },
+                onDeleted = {
+                    screen = "home"
+                    viewModel.refresh()
+                    scope.launch { snackbarHostState.showSnackbar("已删除") }
+                },
+                onRequestWrite = { requestWrite(it) },
+                writeGranted = state.writeGranted,
+            )
+            return
+        }
+        "editor" -> {
+            EventEditorScreen(
+                sessionKey = editorSession,
+                viewModel = eventViewModel,
+                onBack = { screen = if (detailEventId > 0) "detail" else "home" },
+                onSaved = { savedId, draft ->
+                    detailEventId = savedId
+                    detailBeginMillis = draft.startMillis()
+                    detailEndMillis = draft.endMillis()
+                    screen = "detail"
+                    viewModel.refresh()
+                },
+            )
+            return
         }
     }
 
@@ -141,9 +229,7 @@ fun HomeScreen(viewModel: HomeViewModel = viewModel()) {
         floatingActionButton = {
             FloatingActionButton(
                 onClick = {
-                    scope.launch {
-                        snackbarHostState.showSnackbar("新建事件在下一阶段")
-                    }
+                    if (state.writeGranted) openEditorNew() else requestWrite("new")
                 },
                 containerColor = CalendarColors.fab,
                 contentColor = CalendarColors.onFab,
@@ -190,8 +276,12 @@ fun HomeScreen(viewModel: HomeViewModel = viewModel()) {
             )
             Agenda(
                 state = state,
-                onRequestPermission = {
-                    permissionLauncher.launch(Manifest.permission.READ_CALENDAR)
+                onRequestPermission = { requestPermissions() },
+                onEventClick = { event ->
+                    detailEventId = event.eventId
+                    detailBeginMillis = event.beginMillis
+                    detailEndMillis = event.endMillis
+                    screen = "detail"
                 },
                 modifier = Modifier.weight(1f),
             )
@@ -483,6 +573,7 @@ private fun CollapseHandle(collapsed: Boolean, onToggle: () -> Unit) {
 private fun Agenda(
     state: HomeUiState,
     onRequestPermission: () -> Unit,
+    onEventClick: (CalendarEvent) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val events = state.eventsByDate[state.selectedDate].orEmpty()
@@ -538,15 +629,16 @@ private fun Agenda(
             }
         } else {
             items(events, key = { it.eventId to it.beginMillis }) { event ->
-                EventCard(event)
+                EventCard(event, onClick = { onEventClick(event) })
             }
         }
     }
 }
 
 @Composable
-private fun EventCard(event: CalendarEvent) {
+private fun EventCard(event: CalendarEvent, onClick: () -> Unit) {
     Card(
+        onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(28.dp),
         colors = CardDefaults.cardColors(

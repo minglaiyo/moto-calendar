@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widget_background">#FDFCF8</color>
+    <color name="widget_text">#26241F</color>
+    <color name="widget_text_secondary">#8A857C</color>
+    <color name="widget_today_background">#E2E3DD</color>
+    <color name="widget_today_border">#7E8178</color>
+    <color name="widget_festival">#C62828</color>
+</resources>

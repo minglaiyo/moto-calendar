@@ -4,7 +4,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -71,8 +70,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.minglaiyo.calendar.data.CalendarEvent
+import io.github.minglaiyo.calendar.domain.AppSettings
 import io.github.minglaiyo.calendar.domain.CalendarDates
 import io.github.minglaiyo.calendar.ui.theme.CalendarColors
+import io.github.minglaiyo.calendar.ui.theme.LocalIsDark
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.YearMonth
@@ -86,13 +87,16 @@ private const val TIME_GUTTER_DP = 44
 @Composable
 fun WeekView(
     state: HomeUiState,
+    settings: AppSettings,
     onSelect: (LocalDate) -> Unit,
     onShiftWeek: (Long) -> Unit,
     onEventClick: (CalendarEvent) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val week = remember(state.selectedDate) { CalendarDates.weekOf(state.selectedDate) }
-    val festivalColor = if (isSystemInDarkTheme()) {
+    val week = remember(state.selectedDate, settings.firstDayOfWeek) {
+        CalendarDates.weekOf(state.selectedDate, settings.firstDayOfWeek)
+    }
+    val festivalColor = if (LocalIsDark.current) {
         CalendarColors.festivalDark
     } else {
         CalendarColors.festival
@@ -112,7 +116,11 @@ fun WeekView(
             }
             Text(
                 text = weekRangeLabel(week.first(), week.last()) +
-                    " · 第${CalendarDates.weekNumber(week.first())}周",
+                    if (settings.showWeekNumber) {
+                        " · 第${CalendarDates.weekNumber(week.first())}周"
+                    } else {
+                        ""
+                    },
                 modifier = Modifier.weight(1f),
                 textAlign = TextAlign.Center,
                 fontSize = 16.sp,
@@ -144,7 +152,7 @@ fun WeekView(
                         .then(
                             if (selected) {
                                 Modifier.background(
-                                    color = if (isSystemInDarkTheme()) {
+                                    color = if (LocalIsDark.current) {
                                         CalendarColors.selectedFillDark
                                     } else {
                                         CalendarColors.selectedFill
@@ -352,7 +360,7 @@ private fun WeekTimeGrid(
             now = LocalTime.now()
         }
     }
-    val festivalColor = if (isSystemInDarkTheme()) {
+    val festivalColor = if (LocalIsDark.current) {
         CalendarColors.festivalDark
     } else {
         CalendarColors.festival
@@ -488,6 +496,7 @@ private fun eventContentColor(event: CalendarEvent): Color {
 @Composable
 fun YearView(
     state: HomeUiState,
+    settings: AppSettings,
     onSelectDay: (LocalDate) -> Unit,
     onOpenMonth: (YearMonth) -> Unit,
     onShiftYear: (Long) -> Unit,
@@ -533,6 +542,7 @@ fun YearView(
                 MiniMonth(
                     month = month,
                     state = state,
+                    settings = settings,
                     onSelectDay = onSelectDay,
                     onOpenMonth = onOpenMonth,
                 )
@@ -545,11 +555,14 @@ fun YearView(
 private fun MiniMonth(
     month: YearMonth,
     state: HomeUiState,
+    settings: AppSettings,
     onSelectDay: (LocalDate) -> Unit,
     onOpenMonth: (YearMonth) -> Unit,
 ) {
-    val grid = remember(month) { CalendarDates.monthGrid(month) }
-    val festivalColor = if (isSystemInDarkTheme()) {
+    val grid = remember(month, settings.firstDayOfWeek) {
+        CalendarDates.monthGrid(month, settings.firstDayOfWeek)
+    }
+    val festivalColor = if (LocalIsDark.current) {
         CalendarColors.festivalDark
     } else {
         CalendarColors.festival
@@ -577,7 +590,7 @@ private fun MiniMonth(
                     .padding(horizontal = 4.dp, vertical = 2.dp),
             )
             Row(modifier = Modifier.fillMaxWidth()) {
-                for (dayOfWeek in CalendarDates.weekdayHeader()) {
+                for (dayOfWeek in CalendarDates.weekdayHeader(settings.firstDayOfWeek)) {
                     Text(
                         text = CalendarDates.weekdayName(dayOfWeek),
                         modifier = Modifier.weight(1f),
@@ -609,7 +622,7 @@ private fun MiniMonth(
                                         )
                                         isSelected -> Modifier.border(
                                             1.dp,
-                                            if (isSystemInDarkTheme()) {
+                                            if (LocalIsDark.current) {
                                                 CalendarColors.selectedBorderDark
                                             } else {
                                                 CalendarColors.selectedBorder

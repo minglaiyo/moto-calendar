@@ -6,8 +6,10 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import io.github.minglaiyo.calendar.data.CalendarInfo
 import io.github.minglaiyo.calendar.data.CalendarRepository
+import io.github.minglaiyo.calendar.data.SettingsStore
 import io.github.minglaiyo.calendar.data.EventDetail
 import io.github.minglaiyo.calendar.domain.EventDraft
+import io.github.minglaiyo.calendar.domain.EventReminder
 import io.github.minglaiyo.calendar.domain.decodeEventDraft
 import io.github.minglaiyo.calendar.domain.encodeToString
 import java.time.LocalDate
@@ -116,10 +118,17 @@ class EventViewModel(
             } else {
                 LocalDateTime.of(date, LocalTime.of(9, 0))
             }
+            val defaultReminder = SettingsStore.current(getApplication<Application>())
+                .defaultReminderMinutes
             val draft = EventDraft(
                 calendarId = calendars.firstOrNull { cal -> cal.canCreate }?.id,
                 start = start,
                 end = start.plusHours(1),
+                reminders = if (defaultReminder >= 0) {
+                    listOf(EventReminder(defaultReminder))
+                } else {
+                    emptyList()
+                },
             )
             currentDraft = draft
             savedStateHandle[KEY_DRAFT] = draft.encodeToString()

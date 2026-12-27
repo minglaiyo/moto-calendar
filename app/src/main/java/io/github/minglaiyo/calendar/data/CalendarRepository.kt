@@ -11,6 +11,7 @@ import android.os.RemoteException
 import android.provider.CalendarContract
 import androidx.core.content.ContextCompat
 import io.github.minglaiyo.calendar.domain.EventDraft
+import io.github.minglaiyo.calendar.domain.IcsEvent
 import io.github.minglaiyo.calendar.domain.SearchQuery
 import io.github.minglaiyo.calendar.domain.EventReminder
 import io.github.minglaiyo.calendar.domain.RepeatState
@@ -582,6 +583,198 @@ class CalendarRepository(private val context: Context) {
         } catch (_: IllegalArgumentException) {
             false
         }
+    }
+
+
+    /**
+     * 导出用：全部事件原始行（重复系列一条，不展开），转成 [IcsEvent]。
+     * 已删除（DELETED=1）的跳过；上限 5000 条防异常数据把文件撑爆。
+     */
+    fun queryAllEventsForExport(): List<IcsEvent> {
+        if (ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_CALENDAR,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) return emptyList()
+        val projection = arrayOf(
+            CalendarContract.Events.UID,
+            CalendarContract.Events.TITLE,
+            CalendarContract.Events.EVENT_LOCATION,
+            CalendarContract.Events.DESCRIPTION,
+            CalendarContract.Events.ALL_DAY,
+            CalendarContract.Events.DTSTART,
+            CalendarContract.Events.DTEND,
+            CalendarContract.Events.DURATION,
+            CalendarContract.Events.EVENT_TIMEZONE,
+            CalendarContract.Events.RRULE,
+            CalendarContract.Events.RDATE,
+            CalendarContract.Events.EXDATE,
+            CalendarContract.Events._ID,
+        )
+        val events = mutableListOf<IcsEvent>()
+        try {
+            context.contentResolver.query(
+                CalendarContract.Events.CONTENT_URI,
+                projection,
+                "${CalendarContract.Events.DELETED} = 0",
+                null,
+                "${CalendarContract.Events.DTSTART} ASC",
+            )?.use { cursor ->
+                fun stringOrNull(column: String): String? {
+                    val index = cursor.getColumnIndex(column)
+                    return if (index >= 0) cursor.getString(index) else null
+                }
+                fun longOrNull(column: String): Long? {
+                    val index = cursor.getColumnIndex(column)
+                    return if (index >= 0 && !cursor.isNull(index)) {
+                        cursor.getLong(index)
+                    } else {
+                        null
+                    }
+                }
+                while (cursor.moveToNext() && events.size < 5000) {
+                    val startMillis = longOrNull(CalendarContract.Events.DTSTART) ?: continue
+                    val allDay = (longOrNull(CalendarContract.Events.ALL_DAY) ?: 0L) != 0L
+                    val endMillis = longOrNull(CalendarContract.Events.DTEND)
+                        ?: parseDurationMillis(stringOrNull(CalendarContract.Events.DURATION))
+                            ?.let { startMillis + it }
+                        ?: startMillis + if (allDay) 86_400_000L else 3_600_000L
+                    val timeZoneId = stringOrNull(CalendarContract.Events.EVENT_TIMEZONE)
+                    val zone = if (allDay) {
+                        ZoneOffset.UTC
+                    } else {
+                        parseZoneIdOrNull(timeZoneId) ?: ZoneId.systemDefault()
+                    }
+                    val eventId = longOrNull(CalendarContract.Events._ID) ?: 0L
+                    events += IcsEvent(
+                        uid = stringOrNull(CalendarContract.Events.UID)
+                            ?.takeIf { it.isNotBlank() },
+                        title = stringOrNull(CalendarContract.Events.TITLE).orEmpty(),
+                        location = stringOrNull(CalendarContract.Events.EVENT_LOCATION)
+                            .orEmpty(),
+                        description = stringOrNull(CalendarContract.Events.DESCRIPTION)
+                            .orEmpty(),
+                        allDay = allDay,
+                        start = Instant.ofEpochMilli(startMillis).atZone(zone)
+                            .toLocalDateTime(),
+                        end = Instant.ofEpochMilli(endMillis).atZone(zone)
+                            .toLocalDateTime(),
+                        timeZoneId = if (allDay) null else zone.id,
+                        rrule = stringOrNull(CalendarContract.Events.RRULE)
+                            ?.takeIf { it.isNotBlank() },
+                        rdate = stringOrNull(CalendarContract.Events.RDATE)
+                            ?.takeIf { it.isNotBlank() },
+                        exdate = stringOrNull(CalendarContract.Events.EXDATE)
+                            ?.takeIf { it.isNotBlank() },
+                        reminderMinutes = queryReminders(eventId).map { it.minutes },
+                    )
+                }
+            }
+        } catch (_: SecurityException) {
+            return emptyList()
+        } catch (_: IllegalArgumentException) {
+            return emptyList()
+        }
+        return events
+    }
+
+    /** 导入结果：成功/跳过（重复）/失败条数。 */
+    data class ImportResult(val imported: Int, val skipped: Int, val failed: Int)
+
+    /**
+     * 导入 ics 事件到指定日历。按 UID 去重（无 UID 时按标题+开始时刻），
+     * 已存在的跳过，重复导入同一文件不会翻倍。RRULE/RDATE/EXDATE 原样写入。
+     */
+    fun importIcsEvents(events: List<IcsEvent>, calendarId: Long): ImportResult {
+        if (ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.WRITE_CALENDAR,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) return ImportResult(0, 0, events.size)
+        val existingUids = mutableSetOf<String>()
+        val existingKeys = mutableSetOf<String>()
+        try {
+            context.contentResolver.query(
+                CalendarContract.Events.CONTENT_URI,
+                arrayOf(
+                    CalendarContract.Events.UID,
+                    CalendarContract.Events.TITLE,
+                    CalendarContract.Events.DTSTART,
+                ),
+                "${CalendarContract.Events.DELETED} = 0",
+                null,
+                null,
+            )?.use { cursor ->
+                val uidIndex = cursor.getColumnIndex(CalendarContract.Events.UID)
+                val titleIndex = cursor.getColumnIndex(CalendarContract.Events.TITLE)
+                val startIndex = cursor.getColumnIndex(CalendarContract.Events.DTSTART)
+                while (cursor.moveToNext()) {
+                    if (uidIndex >= 0) {
+                        cursor.getString(uidIndex)?.takeIf { it.isNotBlank() }
+                            ?.let { existingUids += it }
+                    }
+                    if (titleIndex >= 0 && startIndex >= 0 && !cursor.isNull(startIndex)) {
+                        existingKeys += "${cursor.getString(titleIndex).orEmpty()}" +
+                            "|${cursor.getLong(startIndex)}"
+                    }
+                }
+            }
+        } catch (_: SecurityException) {
+            return ImportResult(0, 0, events.size)
+        } catch (_: IllegalArgumentException) {
+            // 个别 ROM 不给 UID 列时退化为标题+时刻去重，不整表失败。
+        }
+        var imported = 0
+        var skipped = 0
+        var failed = 0
+        for (event in events) {
+            val draft = event.toDraft(calendarId)
+            val key = "${event.title}|${draft.startMillis()}"
+            if ((event.uid != null && event.uid in existingUids) || key in existingKeys) {
+                skipped++
+                continue
+            }
+            val values = draft.toContentValues(calendarId)
+            event.uid?.let { values.put(CalendarContract.Events.UID, it) }
+            event.rdate?.let { values.put(CalendarContract.Events.RDATE, it) }
+            event.exdate?.let { values.put(CalendarContract.Events.EXDATE, it) }
+            val id = try {
+                insertEvent(values, draft.reminders)
+            } catch (_: SecurityException) {
+                null
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+            if (id == null) {
+                failed++
+            } else {
+                imported++
+                event.uid?.let { existingUids += it }
+                existingKeys += key
+            }
+        }
+        return ImportResult(imported, skipped, failed)
+    }
+
+    private fun IcsEvent.toDraft(calendarId: Long): EventDraft {
+        val zone = parseZoneIdOrNull(timeZoneId) ?: ZoneId.systemDefault()
+        return EventDraft(
+            calendarId = calendarId,
+            title = title,
+            location = location,
+            description = description,
+            allDay = allDay,
+            start = start,
+            // ics 全天 DTEND 不含最后一天，草稿 end 存含当天的最后一天。
+            end = if (allDay) {
+                end.minusDays(1).coerceAtLeast(start)
+            } else {
+                end
+            },
+            repeat = RepeatState.parse(rrule, zone),
+            reminders = reminderMinutes.map { EventReminder(it) },
+            timeZoneId = timeZoneId,
+        )
     }
 
     private fun EventDraft.toContentValues(calendarId: Long): ContentValues {

@@ -7,7 +7,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -65,10 +64,13 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.minglaiyo.calendar.data.CalendarEvent
+import io.github.minglaiyo.calendar.data.SettingsStore
+import io.github.minglaiyo.calendar.domain.AppSettings
 import io.github.minglaiyo.calendar.domain.Almanac
 import io.github.minglaiyo.calendar.domain.CalendarDates
 import io.github.minglaiyo.calendar.domain.Holidays
@@ -76,6 +78,8 @@ import io.github.minglaiyo.calendar.domain.SpecialDays
 import io.github.minglaiyo.calendar.domain.SpecialOccurrence
 import io.github.minglaiyo.calendar.lunar.LunarCalendar
 import io.github.minglaiyo.calendar.ui.theme.CalendarColors
+import io.github.minglaiyo.calendar.ui.theme.LocalIsDark
+import io.github.minglaiyo.calendar.widget.WidgetUpdater
 import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
@@ -97,6 +101,8 @@ fun HomeScreen(
     eventViewModel: EventViewModel = viewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val settings by SettingsStore.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
@@ -176,6 +182,7 @@ fun HomeScreen(
                 onDeleted = {
                     screen = detailReturnTo
                     viewModel.refresh()
+                    WidgetUpdater.refreshAll(context)
                     if (detailReturnTo == "search") {
                         viewModel.search(state.searchQuery)
                     } else {
@@ -215,6 +222,7 @@ fun HomeScreen(
                     detailEndMillis = draft.endMillis()
                     screen = "detail"
                     viewModel.refresh()
+                    WidgetUpdater.refreshAll(context)
                 },
             )
             return
@@ -234,6 +242,13 @@ fun HomeScreen(
             SpecialDaysScreen(
                 onBack = { screen = "home" },
                 onChanged = { viewModel.refreshSpecials() },
+            )
+            return
+        }
+        "settings" -> {
+            SettingsScreen(
+                onBack = { screen = "home" },
+                onDataChanged = { viewModel.refresh() },
             )
             return
         }
@@ -316,10 +331,13 @@ fun HomeScreen(
                 onSetViewMode = viewModel::setViewMode,
                 onOpenSpecials = { screen = "specials" },
                 onOpenAlmanac = { screen = "almanac" },
+                onOpenSettings = { screen = "settings" },
+                settings = settings,
             )
             if (state.viewMode == CalendarViewMode.WEEK) {
                 WeekView(
                     state = state,
+                    settings = settings,
                     onSelect = viewModel::selectDate,
                     onShiftWeek = viewModel::shiftWeek,
                     onEventClick = { event ->
@@ -336,6 +354,7 @@ fun HomeScreen(
             if (state.viewMode == CalendarViewMode.YEAR) {
                 YearView(
                     state = state,
+                    settings = settings,
                     onSelectDay = viewModel::selectDateAndShowMonth,
                     onOpenMonth = viewModel::openMonth,
                     onShiftYear = viewModel::shiftYear,
@@ -343,7 +362,7 @@ fun HomeScreen(
                 )
                 return@Column
             }
-            WeekdayHeader()
+            WeekdayHeader(settings)
             AnimatedVisibility(visible = !state.collapsed) {
                 HorizontalPager(
                     state = pagerState,
@@ -353,6 +372,7 @@ fun HomeScreen(
                     MonthGrid(
                         month = month,
                         state = state,
+                        settings = settings,
                         onSelect = viewModel::selectDate,
                     )
                 }
@@ -360,6 +380,7 @@ fun HomeScreen(
             AnimatedVisibility(visible = state.collapsed) {
                 WeekStrip(
                     state = state,
+                    settings = settings,
                     onSelect = viewModel::selectDate,
                     onShiftWeek = viewModel::shiftWeek,
                 )
@@ -370,6 +391,7 @@ fun HomeScreen(
             )
             Agenda(
                 state = state,
+                settings = settings,
                 onRequestPermission = { requestPermissions() },
                 onEventClick = { event ->
                     detailEventId = event.eventId
@@ -393,6 +415,8 @@ private fun TopBar(
     onSetViewMode: (CalendarViewMode) -> Unit,
     onOpenSpecials: () -> Unit,
     onOpenAlmanac: () -> Unit,
+    onOpenSettings: () -> Unit,
+    settings: AppSettings,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Row(
@@ -447,11 +471,20 @@ private fun TopBar(
                         },
                     )
                 }
+                if (settings.showAlmanac) {
+                    DropdownMenuItem(
+                        text = { Text("黄历 · 节日") },
+                        onClick = {
+                            menuOpen = false
+                            onOpenAlmanac()
+                        },
+                    )
+                }
                 DropdownMenuItem(
-                    text = { Text("黄历 · 节日") },
+                    text = { Text("设置") },
                     onClick = {
                         menuOpen = false
-                        onOpenAlmanac()
+                        onOpenSettings()
                     },
                 )
                 DropdownMenuItem(
@@ -476,8 +509,8 @@ private fun TopBar(
 }
 
 @Composable
-private fun WeekdayHeader() {
-    val festivalColor = if (isSystemInDarkTheme()) {
+private fun WeekdayHeader(settings: AppSettings) {
+    val festivalColor = if (LocalIsDark.current) {
         CalendarColors.festivalDark
     } else {
         CalendarColors.festival
@@ -487,8 +520,10 @@ private fun WeekdayHeader() {
             .fillMaxWidth()
             .padding(start = 8.dp, end = 16.dp, top = 4.dp, bottom = 8.dp),
     ) {
-        Spacer(Modifier.width(28.dp))
-        for (dayOfWeek in CalendarDates.weekdayHeader()) {
+        if (settings.showWeekNumber) {
+            Spacer(Modifier.width(28.dp))
+        }
+        for (dayOfWeek in CalendarDates.weekdayHeader(settings.firstDayOfWeek)) {
             val weekend = dayOfWeek.value >= 6
             Text(
                 text = CalendarDates.weekdayName(dayOfWeek),
@@ -510,10 +545,13 @@ private fun WeekdayHeader() {
 private fun MonthGrid(
     month: YearMonth,
     state: HomeUiState,
+    settings: AppSettings,
     onSelect: (LocalDate) -> Unit,
 ) {
-    val grid = remember(month) { CalendarDates.monthGrid(month) }
-    val festivalColor = if (isSystemInDarkTheme()) {
+    val grid = remember(month, settings.firstDayOfWeek) {
+        CalendarDates.monthGrid(month, settings.firstDayOfWeek)
+    }
+    val festivalColor = if (LocalIsDark.current) {
         CalendarColors.festivalDark
     } else {
         CalendarColors.festival
@@ -524,24 +562,27 @@ private fun MonthGrid(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val rowStart = grid[row * 7]
-                val containsToday = (0 until 7).any { grid[row * 7 + it] == state.today }
-                Text(
-                    text = "%02d".format(CalendarDates.weekNumber(rowStart)),
-                    modifier = Modifier.width(28.dp),
-                    fontSize = 12.sp,
-                    color = if (containsToday) {
-                        festivalColor
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
+                if (settings.showWeekNumber) {
+                    val rowStart = grid[row * 7]
+                    val containsToday = (0 until 7).any { grid[row * 7 + it] == state.today }
+                    Text(
+                        text = "%02d".format(CalendarDates.weekNumber(rowStart)),
+                        modifier = Modifier.width(28.dp),
+                        fontSize = 12.sp,
+                        color = if (containsToday) {
+                            festivalColor
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
                 for (col in 0 until 7) {
                     val date = grid[row * 7 + col]
                     DayCell(
                         date = date,
                         inMonth = YearMonth.from(date) == month,
                         state = state,
+                        settings = settings,
                         onSelect = onSelect,
                         modifier = Modifier.weight(1f),
                     )
@@ -554,6 +595,7 @@ private fun MonthGrid(
 @Composable
 private fun WeekStrip(
     state: HomeUiState,
+    settings: AppSettings,
     onSelect: (LocalDate) -> Unit,
     onShiftWeek: (Long) -> Unit,
 ) {
@@ -569,11 +611,12 @@ private fun WeekStrip(
                 contentDescription = "上一周",
             )
         }
-        for (date in CalendarDates.weekOf(state.selectedDate)) {
+        for (date in CalendarDates.weekOf(state.selectedDate, settings.firstDayOfWeek)) {
             DayCell(
                 date = date,
                 inMonth = true,
                 state = state,
+                settings = settings,
                 onSelect = onSelect,
                 modifier = Modifier.weight(1f),
             )
@@ -592,6 +635,7 @@ private fun DayCell(
     date: LocalDate,
     inMonth: Boolean,
     state: HomeUiState,
+    settings: AppSettings,
     onSelect: (LocalDate) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -599,12 +643,16 @@ private fun DayCell(
     val isSelected = date == state.selectedDate
     val lunar = remember(date) { LunarCalendar.from(date) }
     val eve = remember(date) { LunarCalendar.isEve(date) }
-    val festival = LunarCalendar.isFestival(lunar, eve)
-    val mark = remember(date) { Holidays.mark(date) }
-    val solarTerm = remember(date) { Almanac.solarTermOn(date) }
+    val festival = settings.showFestival && LunarCalendar.isFestival(lunar, eve)
+    val mark = remember(date, settings.showFestival) {
+        if (settings.showFestival) Holidays.mark(date) else null
+    }
+    val solarTerm = remember(date, settings.showFestival) {
+        if (settings.showFestival) Almanac.solarTermOn(date) else null
+    }
     val hasEvents = !state.eventsByDate[date].isNullOrEmpty()
     val hasSpecials = !state.specialsByDate[date].isNullOrEmpty()
-    val dark = isSystemInDarkTheme()
+    val dark = LocalIsDark.current
     val festivalColor = if (dark) CalendarColors.festivalDark else CalendarColors.festival
 
     val cellShape = RoundedCornerShape(14.dp)
@@ -654,11 +702,12 @@ private fun DayCell(
             color = MaterialTheme.colorScheme.onSurface,
         )
         Text(
-            // 小字优先级：农历节日 > 节气 > 农历日。
-            text = if (festival) {
-                LunarCalendar.cellLabel(lunar, eve)
-            } else {
-                solarTerm ?: LunarCalendar.cellLabel(lunar, eve)
+            // 小字优先级：农历节日 > 节气 > 农历日；开关关掉的来源不显示。
+            text = when {
+                festival -> LunarCalendar.cellLabel(lunar, eve)
+                solarTerm != null -> solarTerm
+                settings.showLunar -> LunarCalendar.cellLabel(lunar, eve)
+                else -> ""
             },
             fontSize = 11.sp,
             lineHeight = 13.sp,
@@ -755,15 +804,18 @@ private fun CollapseHandle(collapsed: Boolean, onToggle: () -> Unit) {
 @Composable
 private fun Agenda(
     state: HomeUiState,
+    settings: AppSettings,
     onRequestPermission: () -> Unit,
     onEventClick: (CalendarEvent) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val events = state.eventsByDate[state.selectedDate].orEmpty()
     val specials = state.specialsByDate[state.selectedDate].orEmpty()
-    val dayMark = remember(state.selectedDate) { Holidays.mark(state.selectedDate) }
-    val dayFestivals = remember(state.selectedDate) {
-        Holidays.festivalsOn(state.selectedDate)
+    val dayMark = remember(state.selectedDate, settings.showFestival) {
+        if (settings.showFestival) Holidays.mark(state.selectedDate) else null
+    }
+    val dayFestivals = remember(state.selectedDate, settings.showFestival) {
+        if (settings.showFestival) Holidays.festivalsOn(state.selectedDate) else emptyList()
     }
     LazyColumn(
         modifier = modifier.fillMaxWidth(),

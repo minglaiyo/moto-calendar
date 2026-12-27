@@ -63,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.minglaiyo.calendar.data.SpecialDayRepository
+import io.github.minglaiyo.calendar.data.SettingsStore
 import io.github.minglaiyo.calendar.domain.SpecialBasis
 import io.github.minglaiyo.calendar.domain.SpecialDay
 import io.github.minglaiyo.calendar.domain.SpecialDays
@@ -364,12 +365,18 @@ private fun SpecialDayEditor(
         )
     }
     var rememberYear by remember { mutableStateOf(initial?.year != null) }
-    var remindDaysBefore by remember { mutableStateOf(initial?.remindDaysBefore ?: 0) }
+    val defaultSettings = SettingsStore.state.value
+    var remindDaysBefore by remember {
+        mutableStateOf(initial?.remindDaysBefore ?: defaultSettings.specialRemindDaysBefore)
+    }
     var remindTime by remember {
         mutableStateOf(
             initial?.let {
                 LocalTime.of(it.remindMinuteOfDay / 60, it.remindMinuteOfDay % 60)
-            } ?: LocalTime.of(9, 0),
+            } ?: LocalTime.of(
+                defaultSettings.specialRemindMinuteOfDay / 60,
+                defaultSettings.specialRemindMinuteOfDay % 60,
+            ),
         )
     }
     var note by remember { mutableStateOf(initial?.note ?: "") }

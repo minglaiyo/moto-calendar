@@ -3,7 +3,6 @@ package io.github.minglaiyo.calendar.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,6 +49,7 @@ import io.github.minglaiyo.calendar.domain.Festival
 import io.github.minglaiyo.calendar.domain.Holidays
 import io.github.minglaiyo.calendar.lunar.LunarCalendar
 import io.github.minglaiyo.calendar.ui.theme.CalendarColors
+import io.github.minglaiyo.calendar.ui.theme.LocalIsDark
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 
@@ -113,7 +113,7 @@ fun AlmanacScreen(
 
 @Composable
 private fun TabChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    val dark = isSystemInDarkTheme()
+    val dark = LocalIsDark.current
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(percent = 50))
@@ -146,12 +146,12 @@ private fun AlmanacPage(
     val lunarLabel = remember(date) { LunarCalendar.fullLabel(date) }
     val mark = remember(date) { Holidays.mark(date) }
     val festivals = remember(date) { Holidays.festivalsOn(date) }
-    val festivalColor = if (isSystemInDarkTheme()) {
+    val festivalColor = if (LocalIsDark.current) {
         CalendarColors.festivalDark
     } else {
         CalendarColors.festival
     }
-    val yiColor = if (isSystemInDarkTheme()) Color(0xFFB7DC7E) else Color(0xFF4E7A1F)
+    val yiColor = if (LocalIsDark.current) Color(0xFFB7DC7E) else Color(0xFF4E7A1F)
 
     Column(
         modifier = Modifier
@@ -329,7 +329,7 @@ private fun FestivalPage(
     val festivals = remember(year) { Holidays.festivalsOfYear(year) }
     val arrangements = remember(year) { Holidays.arrangements(year) }
     val today = LocalDate.now()
-    val festivalColor = if (isSystemInDarkTheme()) {
+    val festivalColor = if (LocalIsDark.current) {
         CalendarColors.festivalDark
     } else {
         CalendarColors.festival

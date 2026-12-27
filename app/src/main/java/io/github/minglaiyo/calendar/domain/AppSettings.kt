@@ -1,0 +1,66 @@
+package io.github.minglaiyo.calendar.domain
+
+import java.time.DayOfWeek
+
+/** 夜间模式：跟随系统 / 浅色 / 深色。 */
+enum class NightMode(val label: String) {
+    SYSTEM("跟随系统"),
+    LIGHT("浅色"),
+    DARK("深色"),
+}
+
+/**
+ * 应用设置（阶段 5）。默认值与前四阶段的既有观感一致：
+ * 原版绿主题、跟随系统夜间、农历/黄历/节日/周数全开、周日起始、
+ * 新建事件提前 15 分钟提醒（与 EventDraft 旧默认一致）。
+ */
+data class AppSettings(
+    /** 主题色下标，0..4 对应原版 5 套（绿/青/橙/紫/青绿）。 */
+    val themeIndex: Int = 0,
+    val nightMode: NightMode = NightMode.SYSTEM,
+    /** 月格农历小字。 */
+    val showLunar: Boolean = true,
+    /** 黄历入口（顶栏菜单「黄历 · 节日」）。 */
+    val showAlmanac: Boolean = true,
+    /** 节日/节气小字与议程节日卡、休·班角标。 */
+    val showFestival: Boolean = true,
+    /** 月视图左侧周数与周视图标题周数。 */
+    val showWeekNumber: Boolean = true,
+    /** 周起始日（月/周/年视图与小部件统一）。 */
+    val firstDayOfWeek: DayOfWeek = DayOfWeek.SUNDAY,
+    /** 新建事件默认提醒提前分钟；-1 = 不提醒。 */
+    val defaultReminderMinutes: Int = 15,
+    /** 新建生日/纪念/倒计时默认提前天数。 */
+    val specialRemindDaysBefore: Int = 0,
+    /** 新建生日/纪念/倒计时默认提醒时刻（分钟，540=09:00）。 */
+    val specialRemindMinuteOfDay: Int = 9 * 60,
+) {
+    fun sanitized(): AppSettings = copy(
+        themeIndex = themeIndex.coerceIn(0, 4),
+        defaultReminderMinutes = if (defaultReminderMinutes in REMINDER_OPTIONS) {
+            defaultReminderMinutes
+        } else {
+            15
+        },
+        specialRemindDaysBefore = specialRemindDaysBefore.coerceIn(0, 30),
+        specialRemindMinuteOfDay = specialRemindMinuteOfDay.coerceIn(0, 24 * 60 - 1),
+    )
+
+    companion object {
+        /** 设置页可选的默认提醒（分钟），-1 = 不提醒。 */
+        val REMINDER_OPTIONS: List<Int> = listOf(-1, 0, 5, 10, 15, 30, 60, 120, 60 * 24)
+        val FIRST_DAY_OPTIONS: List<DayOfWeek> = listOf(
+            DayOfWeek.SUNDAY,
+            DayOfWeek.MONDAY,
+            DayOfWeek.SATURDAY,
+        )
+        val SPECIAL_DAYS_OPTIONS: List<Int> = listOf(0, 1, 3, 7)
+    }
+}
+
+fun firstDayLabel(day: DayOfWeek): String = when (day) {
+    DayOfWeek.SUNDAY -> "周日"
+    DayOfWeek.MONDAY -> "周一"
+    DayOfWeek.SATURDAY -> "周六"
+    else -> "周${CalendarDates.weekdayName(day)}"
+}

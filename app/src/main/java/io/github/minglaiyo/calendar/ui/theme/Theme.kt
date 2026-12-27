@@ -16,6 +16,16 @@ object CalendarColors {
     val accent = Color(0xFF9EC73D)
     val onAccent = Color(0xFF243300)
 
+    /** FAB 浅绿（原版截图）。 */
+    val fab = Color(0xFFDDE8D5)
+    val onFab = Color(0xFF2E3A2A)
+
+    /** 选中日圆角框填充/描边（原版截图）。 */
+    val selectedFill = Color(0xFFE7ECE3)
+    val selectedBorder = Color(0xFF6E7568)
+    val selectedFillDark = Color(0xFF2C332A)
+    val selectedBorderDark = Color(0xFF9AA695)
+
     /** 节日/周末红。 */
     val festival = Color(0xFFC62828)
     val festivalDark = Color(0xFFEF9A9A)
@@ -27,11 +37,11 @@ private val LightScheme = lightColorScheme(
     primaryContainer = Color(0xFFDCEBC2),
     onPrimaryContainer = Color(0xFF243300),
     secondary = Color(0xFF5B6B4C),
-    background = Color.White,
+    background = Color(0xFFF5F0EB),
     surface = Color.White,
-    surfaceVariant = Color(0xFFF1F4EA),
-    onSurfaceVariant = Color(0xFF5F6656),
-    outlineVariant = Color(0xFFDCE2D2),
+    surfaceVariant = Color(0xFFEEE7DF),
+    onSurfaceVariant = Color(0xFF7A756C),
+    outlineVariant = Color(0xFFE0D8CE),
 )
 
 private val DarkScheme = darkColorScheme(

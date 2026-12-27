@@ -16,6 +16,11 @@ android {
         versionName = "0.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // 只保留 arm64-v8a（用户 2026-12-27 定）。
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
     }
 
     buildTypes {

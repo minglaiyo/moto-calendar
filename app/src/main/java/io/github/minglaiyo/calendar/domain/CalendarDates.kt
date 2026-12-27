@@ -3,14 +3,15 @@ package io.github.minglaiyo.calendar.domain
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
+import java.time.temporal.WeekFields
 
 /**
- * 月/周网格的纯日期数学。周起始默认周一（与国内日历习惯一致），
+ * 月/周网格的纯日期数学。周起始默认周日（与原版截图一致），
  * 设置项在阶段 5 再开放调整；这里把 firstDayOfWeek 做成参数预留。
  */
 object CalendarDates {
 
-    val defaultFirstDayOfWeek: DayOfWeek = DayOfWeek.MONDAY
+    val defaultFirstDayOfWeek: DayOfWeek = DayOfWeek.SUNDAY
 
     /** 月视图固定 6 行 × 7 列 = 42 格，含上下月补位，滑月时高度不跳。 */
     fun monthGrid(
@@ -33,7 +34,7 @@ object CalendarDates {
         return (0 until 7).map { start.plusDays(it.toLong()) }
     }
 
-    /** 星期表头顺序，如周一起始：[一, 二, 三, 四, 五, 六, 日]。 */
+    /** 星期表头顺序，如周日起始：[日, 一, 二, 三, 四, 五, 六]。 */
     fun weekdayHeader(
         firstDayOfWeek: DayOfWeek = defaultFirstDayOfWeek,
     ): List<DayOfWeek> = (0 until 7).map {
@@ -49,6 +50,13 @@ object CalendarDates {
         DayOfWeek.SATURDAY -> "六"
         DayOfWeek.SUNDAY -> "日"
     }
+
+    /**
+     * 左侧周数（原版样式）：周日起始、含 1 月 1 日的那周为第 1 周
+     * （美式 WeekFields），如 2026-12-27 所在行显示 01。
+     */
+    fun weekNumber(date: LocalDate): Int =
+        date.get(WeekFields.of(DayOfWeek.SUNDAY, 1).weekOfWeekBasedYear())
 
     fun isWeekend(date: LocalDate): Boolean =
         date.dayOfWeek == DayOfWeek.SATURDAY || date.dayOfWeek == DayOfWeek.SUNDAY

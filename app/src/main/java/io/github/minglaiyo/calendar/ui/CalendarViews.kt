@@ -1,6 +1,7 @@
 package io.github.minglaiyo.calendar.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,6 +26,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,6 +48,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -57,11 +60,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -73,7 +79,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.minglaiyo.calendar.data.CalendarEvent
 import io.github.minglaiyo.calendar.domain.AppSettings
+import io.github.minglaiyo.calendar.domain.Almanac
 import io.github.minglaiyo.calendar.domain.CalendarDates
+import io.github.minglaiyo.calendar.lunar.LunarCalendar
 import io.github.minglaiyo.calendar.ui.theme.CalendarColors
 import io.github.minglaiyo.calendar.ui.theme.LocalIsDark
 import java.time.Instant
@@ -87,7 +95,12 @@ import kotlinx.coroutines.delay
 private val HOUR_HEIGHT = 48.dp
 private const val TIME_GUTTER_DP = 44
 
-/** 周视图：7 列时间轴（全天行 + 0–23 时网格 + 当前时间线），左右按钮切周。 */
+/**
+ * 周视图（原版 month_and_week_layout 的 weekpager + AOSP DayView 逻辑）：
+ * 顶部周范围行（左右滑/箭头切周）→ 星期/日号/农历表头 → 虚线分隔
+ * （原版 XuiDashLightLine）→ 全天行（跨天事件连成一条）→ 时间轴网格。
+ * 颜色全走动态取色方案，选中框与月格一致（selectedFill + 描边），无直角。
+ */
 @Composable
 fun WeekView(
     state: HomeUiState,
@@ -101,121 +114,88 @@ fun WeekView(
     val week = remember(state.selectedDate, settings.firstDayOfWeek) {
         CalendarDates.weekOf(state.selectedDate, settings.firstDayOfWeek)
     }
-    val festivalColor = if (LocalIsDark.current) {
-        CalendarColors.festivalDark
-    } else {
-        CalendarColors.festival
-    }
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-            .clip(RoundedCornerShape(28.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerLow)
-            .padding(horizontal = 6.dp, vertical = 6.dp),
-    ) {
-        // 原版周视图左右滑切周（表头区滑动，时间轴保留竖滚）。
+    Column(modifier = modifier.fillMaxWidth()) {
+        // 原版周视图靠 weekpager 左右滑切周；滑动区覆盖范围行+表头+全天行，
+        // 时间轴保留竖滚。箭头保留作无障碍/可发现入口，不再居中抢大标题层级
+        // （年月大标题已在首页顶栏）。
         var dragX by remember { mutableStateOf(0f) }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .pointerInput(Unit) {
-                    detectHorizontalDragGestures(
-                        onDragStart = { dragX = 0f },
-                        onDragEnd = {
-                            if (dragX < -80f) onShiftWeek(1)
-                            if (dragX > 80f) onShiftWeek(-1)
-                        },
-                        onHorizontalDrag = { _, amount -> dragX += amount },
-                    )
-                }
-                .padding(horizontal = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = { onShiftWeek(-1) }) {
-                Icon(
-                    Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                    contentDescription = "上一周",
-                )
-            }
-            Text(
-                text = weekRangeLabel(week.first(), week.last()) +
-                    if (settings.showWeekNumber) {
-                        " · 第${CalendarDates.weekNumber(week.first())}周"
-                    } else {
-                        ""
+        Column(
+            modifier = Modifier.pointerInput(Unit) {
+                detectHorizontalDragGestures(
+                    onDragStart = { dragX = 0f },
+                    onDragEnd = {
+                        if (dragX < -80f) onShiftWeek(1)
+                        if (dragX > 80f) onShiftWeek(-1)
                     },
-                modifier = Modifier.weight(1f),
-                textAlign = TextAlign.Center,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            IconButton(onClick = { onShiftWeek(1) }) {
-                Icon(
-                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = "下一周",
+                    onHorizontalDrag = { _, amount -> dragX += amount },
                 )
-            }
-        }
-        // 日期表头：星期 + 日号，选中日圆角框，今天加粗。
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(end = 6.dp, bottom = 6.dp),
+            },
         ) {
-            Spacer(Modifier.width(TIME_GUTTER_DP.dp))
-            for (date in week) {
-                val selected = date == state.selectedDate
-                val shape = RoundedCornerShape(12.dp)
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = 2.dp)
-                        .clip(shape)
-                        .then(
-                            if (selected) {
-                                Modifier.background(
-                                    color = MaterialTheme.colorScheme.primaryContainer,
-                                    shape = shape,
-                                )
-                            } else {
-                                Modifier
-                            },
-                        )
-                        .clickable(role = Role.Button) { onSelect(date) }
-                        .padding(vertical = 4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 8.dp, top = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = weekRangeLabel(week.first(), week.last()),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                if (settings.showWeekNumber) {
                     Text(
-                        text = CalendarDates.weekdayName(date.dayOfWeek),
-                        fontSize = 12.sp,
-                        color = when {
-                            selected -> MaterialTheme.colorScheme.onPrimaryContainer
-                            CalendarDates.isWeekend(date) -> festivalColor
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                        },
+                        text = "第${CalendarDates.weekNumber(week.first())}周",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier
+                            .padding(start = 8.dp)
+                            .clip(RoundedCornerShape(percent = 50))
+                            .background(MaterialTheme.colorScheme.primaryContainer)
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
                     )
-                    Text(
-                        text = date.dayOfMonth.toString(),
-                        fontSize = 17.sp,
-                        fontWeight = if (date == state.today) {
-                            FontWeight.ExtraBold
-                        } else {
-                            FontWeight.Medium
-                        },
-                        color = when {
-                            selected -> MaterialTheme.colorScheme.onPrimaryContainer
-                            date == state.today -> MaterialTheme.colorScheme.primary
-                            else -> MaterialTheme.colorScheme.onSurface
-                        },
+                }
+                Spacer(Modifier.weight(1f))
+                IconButton(onClick = { onShiftWeek(-1) }) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                        contentDescription = "上一周",
+                    )
+                }
+                IconButton(onClick = { onShiftWeek(1) }) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = "下一周",
                     )
                 }
             }
+            // 日期表头：星期 + 日号 + 农历小字，与月格同一套选中/今天逻辑。
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = 12.dp, bottom = 6.dp),
+            ) {
+                Spacer(Modifier.width(TIME_GUTTER_DP.dp))
+                for (date in week) {
+                    WeekHeaderCell(
+                        date = date,
+                        isToday = date == state.today,
+                        isSelected = date == state.selectedDate,
+                        settings = settings,
+                        onSelect = onSelect,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            DashedDivider(
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp),
+            )
+            AllDayRow(state = state, week = week, onEventClick = onEventClick)
         }
-        AllDayRow(state = state, week = week, onEventClick = onEventClick)
         HorizontalDivider(
             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+            modifier = Modifier.padding(start = 12.dp, end = 12.dp),
         )
         WeekTimeGrid(
             state = state,
@@ -228,6 +208,140 @@ fun WeekView(
     }
 }
 
+@Composable
+private fun WeekHeaderCell(
+    date: LocalDate,
+    isToday: Boolean,
+    isSelected: Boolean,
+    settings: AppSettings,
+    onSelect: (LocalDate) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val dark = LocalIsDark.current
+    val festivalColor = if (dark) CalendarColors.festivalDark else CalendarColors.festival
+    // 农历小字优先级与月格一致：农历节日 > 节气 > 农历日，开关关掉的来源不显示。
+    val lunarLabel = remember(date, settings.showLunar, settings.showFestival) {
+        val lunar = LunarCalendar.from(date)
+        val eve = LunarCalendar.isEve(date)
+        val festival = settings.showFestival && LunarCalendar.isFestival(lunar, eve)
+        val solarTerm = if (settings.showFestival) Almanac.solarTermOn(date) else null
+        val text = when {
+            festival -> LunarCalendar.cellLabel(lunar, eve)
+            solarTerm != null -> solarTerm
+            settings.showLunar -> LunarCalendar.cellLabel(lunar, eve)
+            else -> ""
+        }
+        text to (festival || solarTerm != null)
+    }
+    val shape = RoundedCornerShape(14.dp)
+    Column(
+        modifier = modifier
+            .padding(horizontal = 2.dp)
+            .clip(shape)
+            .then(
+                if (isSelected) {
+                    Modifier
+                        .background(
+                            color = if (dark) {
+                                CalendarColors.selectedFillDark
+                            } else {
+                                CalendarColors.selectedFill
+                            },
+                            shape = shape,
+                        )
+                        .border(
+                            1.dp,
+                            if (dark) {
+                                CalendarColors.selectedBorderDark
+                            } else {
+                                CalendarColors.selectedBorder
+                            },
+                            shape,
+                        )
+                } else {
+                    Modifier
+                },
+            )
+            .clickable(role = Role.Button) { onSelect(date) }
+            .padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = CalendarDates.weekdayName(date.dayOfWeek),
+            fontSize = 12.sp,
+            color = if (CalendarDates.isWeekend(date)) {
+                festivalColor
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+        )
+        // 今天：动态主色圆底 + onPrimary 字（原版年/周视图的今天标记逻辑），
+        // 与选中框叠加时圆在框内，两层含义不混。
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .then(
+                    if (isToday) {
+                        Modifier.background(MaterialTheme.colorScheme.primary)
+                    } else {
+                        Modifier
+                    },
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = date.dayOfMonth.toString(),
+                fontSize = 16.sp,
+                lineHeight = 18.sp,
+                fontWeight = if (isToday) FontWeight.ExtraBold else FontWeight.Medium,
+                color = if (isToday) {
+                    MaterialTheme.colorScheme.onPrimary
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+            )
+        }
+        if (lunarLabel.first.isNotEmpty()) {
+            Text(
+                text = lunarLabel.first,
+                fontSize = 10.sp,
+                lineHeight = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = if (lunarLabel.second) {
+                    festivalColor
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+        }
+    }
+}
+
+/** 原版 XuiDashLightLine：圆头虚线分隔，颜色走动态方案的 outlineVariant。 */
+@Composable
+private fun DashedDivider(modifier: Modifier = Modifier) {
+    val color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(1.dp)
+            .drawBehind {
+                drawLine(
+                    color = color,
+                    start = Offset(0f, size.height / 2f),
+                    end = Offset(size.width, size.height / 2f),
+                    strokeWidth = 1.dp.toPx(),
+                    cap = StrokeCap.Round,
+                    pathEffect = PathEffect.dashPathEffect(
+                        floatArrayOf(5.dp.toPx(), 5.dp.toPx()),
+                    ),
+                )
+            },
+    )
+}
+
 private fun weekRangeLabel(first: LocalDate, last: LocalDate): String =
     if (first.year == last.year && first.month == last.month) {
         "${first.monthValue}月${first.dayOfMonth}日–${last.dayOfMonth}日"
@@ -238,34 +352,59 @@ private fun weekRangeLabel(first: LocalDate, last: LocalDate): String =
             "${last.year}年${last.monthValue}月${last.dayOfMonth}日"
     }
 
+private data class AllDaySegment(
+    val event: CalendarEvent,
+    val startCol: Int,
+    val endCol: Int,
+    val lane: Int,
+)
+
+/**
+ * 全天行（原版 AOSP DayView 全天区逻辑）：跨天全天事件连成一条横跨多列，
+ * 不在每天重复一枚芯片；同日多条按道（lane）上下排，超出 3 道折叠计数。
+ * 归类仍走名义日期：订阅节日这类 08:00 开始的 24 小时事件只在名义日
+ * 出现一次，不重复、不进时间轴。
+ */
 @Composable
 private fun AllDayRow(
     state: HomeUiState,
     week: List<LocalDate>,
     onEventClick: (CalendarEvent) -> Unit,
 ) {
-    // 从整周事件里按名义日期归位：订阅节日这类 08:00 开始的 24 小时事件
-    // 在 eventsByDate 里横跨两天，只在名义日出现一次，不重复、不进时间轴。
-    val byDate = remember(state.eventsByDate, week) {
-        val map = week.associateWith { mutableListOf<CalendarEvent>() }
+    val segments = remember(state.eventsByDate, week) {
         val all = distinctWeekEvents(week.flatMap { state.eventsByDate[it].orEmpty() })
-        for (event in all) {
-            val nominal = weekAllDayDates(event)
-            if (nominal != null) {
-                for (date in nominal) map[date]?.add(event)
+        val spans = all.mapNotNull { event ->
+            val dates = weekAllDayDates(event)?.filter { it in week }
+                ?: week.filter { isAllDayOn(event, it) }
+            if (dates.isEmpty()) {
+                null
             } else {
-                for (date in week) {
-                    if (isAllDayOn(event, date)) map[date]?.add(event)
-                }
+                Triple(event, week.indexOf(dates.first()), week.indexOf(dates.last()))
+            }
+        }.sortedWith(
+            compareBy<Triple<CalendarEvent, Int, Int>> { it.second }
+                .thenByDescending { it.third - it.second }
+                .thenBy { it.first.title },
+        )
+        val laneEnds = mutableListOf<Int>()
+        spans.map { (event, startCol, endCol) ->
+            val lane = laneEnds.indexOfFirst { laneEnd -> laneEnd < startCol }
+            if (lane >= 0) {
+                laneEnds[lane] = endCol
+                AllDaySegment(event, startCol, endCol, lane)
+            } else {
+                laneEnds += endCol
+                AllDaySegment(event, startCol, endCol, laneEnds.lastIndex)
             }
         }
-        map
     }
-    if (byDate.values.all { it.isEmpty() }) return
+    if (segments.isEmpty()) return
+    val visibleLanes = minOf(3, segments.maxOf { it.lane } + 1)
+    val hidden = segments.count { it.lane >= visibleLanes }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(end = 6.dp, top = 2.dp, bottom = 8.dp),
+            .padding(end = 12.dp, top = 6.dp, bottom = 8.dp),
     ) {
         Text(
             text = "全天",
@@ -276,39 +415,50 @@ private fun AllDayRow(
             fontSize = 11.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        for (date in week) {
-            Column(
+        Column(modifier = Modifier.weight(1f)) {
+            BoxWithConstraints(
                 modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 2.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
+                    .fillMaxWidth()
+                    .height((visibleLanes * 22 - 3).dp),
             ) {
-                for (event in byDate[date].orEmpty().take(3)) {
+                val colWidth = maxWidth / 7
+                for (segment in segments.filter { it.lane < visibleLanes }) {
                     val shape = RoundedCornerShape(10.dp)
                     Text(
-                        text = event.title,
+                        text = segment.event.title,
                         fontSize = 10.sp,
                         lineHeight = 12.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        color = eventContentColor(event),
+                        color = eventContentColor(segment.event),
                         modifier = Modifier
-                            .fillMaxWidth()
+                            .offset(
+                                x = colWidth * segment.startCol + 2.dp,
+                                y = (segment.lane * 22).dp,
+                            )
+                            .width(colWidth * (segment.endCol - segment.startCol + 1) - 4.dp)
+                            .height(19.dp)
                             .clip(shape)
-                            .background(eventContainerColor(event), shape)
-                            .border(1.dp, eventAccentColor(event).copy(alpha = 0.45f), shape)
-                            .clickable(role = Role.Button) { onEventClick(event) }
-                            .padding(horizontal = 5.dp, vertical = 3.dp),
+                            .background(eventContainerColor(segment.event), shape)
+                            .border(
+                                1.dp,
+                                eventAccentColor(segment.event).copy(alpha = 0.45f),
+                                shape,
+                            )
+                            .clickable(role = Role.Button) {
+                                onEventClick(segment.event)
+                            }
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
                     )
                 }
-                val extra = byDate[date].orEmpty().size - 3
-                if (extra > 0) {
-                    Text(
-                        text = "+$extra",
-                        fontSize = 10.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+            }
+            if (hidden > 0) {
+                Text(
+                    text = "另有 $hidden 条全天日程",
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 4.dp, top = 3.dp),
+                )
             }
         }
     }
@@ -457,7 +607,7 @@ private fun WeekTimeGrid(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(end = 6.dp, bottom = 72.dp),
+                .padding(end = 12.dp, bottom = 72.dp),
         ) {
             Column(modifier = Modifier.width(TIME_GUTTER_DP.dp)) {
                 for (hour in 0 until 24) {
@@ -465,14 +615,17 @@ private fun WeekTimeGrid(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(HOUR_HEIGHT),
-                        contentAlignment = Alignment.TopCenter,
+                        contentAlignment = Alignment.TopEnd,
                     ) {
                         if (hour > 0) {
                             Text(
                                 text = "%02d:00".format(hour),
                                 fontSize = 10.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                                modifier = Modifier.offset(y = (-6).dp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    .copy(alpha = 0.75f),
+                                modifier = Modifier
+                                    .offset(y = (-6).dp)
+                                    .padding(end = 8.dp),
                             )
                         }
                     }
@@ -484,7 +637,8 @@ private fun WeekTimeGrid(
                         .weight(1f)
                         .height(HOUR_HEIGHT * 24),
                 ) {
-                    // 选中/今天列淡色底 + 弱整点线，不画竖线网格。
+                    // 选中/今天列淡色底；整点线、半点弱线、列间竖分隔
+                    // 按原版时间轴网格画，竖线收圆头。
                     if (date == state.selectedDate || date == state.today) {
                         Box(
                             modifier = Modifier
@@ -511,6 +665,28 @@ private fun WeekTimeGrid(
                                 .offset(y = HOUR_HEIGHT * hour),
                         )
                     }
+                    for (hour in 0 until 24) {
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant
+                                .copy(alpha = 0.14f),
+                            modifier = Modifier
+                                .padding(horizontal = 3.dp)
+                                .offset(y = HOUR_HEIGHT * hour + HOUR_HEIGHT / 2),
+                        )
+                    }
+                    if (date != week.first()) {
+                        Box(
+                            modifier = Modifier
+                                .offset(x = (-1).dp, y = 4.dp)
+                                .width(1.dp)
+                                .height(HOUR_HEIGHT * 24 - 8.dp)
+                                .clip(RoundedCornerShape(percent = 50))
+                                .background(
+                                    MaterialTheme.colorScheme.outlineVariant
+                                        .copy(alpha = 0.32f),
+                                ),
+                        )
+                    }
                     // 点空白处选中该日；长按在该小时新建（原版周/日视图逻辑）。
                     Box(
                         modifier = Modifier
@@ -534,7 +710,7 @@ private fun WeekTimeGrid(
                         val height = (HOUR_HEIGHT * ((item.endMinute - item.startMinute) / 60f))
                             .coerceAtLeast(22.dp)
                         val shape = RoundedCornerShape(12.dp)
-                        Column(
+                        Box(
                             modifier = Modifier
                                 .offset(
                                     x = maxWidth * (item.lane.toFloat() / item.lanes) + 2.dp,
@@ -549,26 +725,58 @@ private fun WeekTimeGrid(
                                     eventAccentColor(item.event).copy(alpha = 0.45f),
                                     shape,
                                 )
-                                .clickable(role = Role.Button) { onEventClick(item.event) }
-                                .padding(horizontal = 5.dp, vertical = 3.dp),
+                                .clickable(role = Role.Button) { onEventClick(item.event) },
                         ) {
-                            Text(
-                                text = item.event.title,
-                                fontSize = 10.sp,
-                                lineHeight = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = if (height >= 44.dp) 3 else 1,
-                                overflow = TextOverflow.Ellipsis,
-                                color = eventContentColor(item.event),
+                            // 左侧事件色条：无事件色时走动态主色，圆头胶囊。
+                            Box(
+                                modifier = Modifier
+                                    .offset(x = 3.dp, y = 4.dp)
+                                    .width(3.dp)
+                                    .height(height - 11.dp)
+                                    .clip(RoundedCornerShape(percent = 50))
+                                    .background(eventAccentColor(item.event)),
                             )
-                            if (height >= 44.dp) {
+                            Column(
+                                modifier = Modifier.padding(
+                                    start = 9.dp,
+                                    end = 5.dp,
+                                    top = 3.dp,
+                                    bottom = 3.dp,
+                                ),
+                            ) {
                                 Text(
-                                    text = minuteLabel(item.startMinute),
-                                    fontSize = 9.sp,
-                                    lineHeight = 11.sp,
-                                    color = eventContentColor(item.event)
-                                        .copy(alpha = 0.75f),
+                                    text = item.event.title,
+                                    fontSize = 10.sp,
+                                    lineHeight = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = if (height >= 44.dp) 3 else 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = eventContentColor(item.event),
                                 )
+                                if (height >= 44.dp) {
+                                    Text(
+                                        text = minuteLabel(item.startMinute) +
+                                            "–" + minuteLabel(item.endMinute),
+                                        fontSize = 9.sp,
+                                        lineHeight = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        color = eventContentColor(item.event)
+                                            .copy(alpha = 0.75f),
+                                    )
+                                }
+                                val location = item.event.location
+                                if (height >= 72.dp && !location.isNullOrBlank()) {
+                                    Text(
+                                        text = location,
+                                        fontSize = 9.sp,
+                                        lineHeight = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        color = eventContentColor(item.event)
+                                            .copy(alpha = 0.75f),
+                                    )
+                                }
                             }
                         }
                     }
@@ -619,7 +827,12 @@ private fun eventContainerColor(event: CalendarEvent): Color =
 private fun eventContentColor(event: CalendarEvent): Color =
     MaterialTheme.colorScheme.onSurface
 
-/** 年视图：12 个迷你月卡（3 列），点月份标题进月视图，点某天选中并进月视图。 */
+/**
+ * 年视图（原版 activity_full_year_by_month 整页 ViewPager + year_grid_layout
+ * 12 月网格逻辑）：3 列 × 4 行迷你月平铺在页面底色上，不再每格一张卡；
+ * 左右滑/箭头切年，点月份标题进月视图，点某天选中并进月视图。
+ * 补位日留空（原版迷你月只画本月日期），今天动态主色圆，选中日描边框。
+ */
 @Composable
 fun YearView(
     state: HomeUiState,
@@ -631,26 +844,50 @@ fun YearView(
 ) {
     val year = state.selectedDate.year
     Column(modifier = modifier.fillMaxWidth()) {
+        // 原版整页左右滑切年；滑动区放导航行，年网格保留竖滚，箭头作入口保留。
+        var dragX by remember { mutableStateOf(0f) }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp),
+                .pointerInput(Unit) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { dragX = 0f },
+                        onDragEnd = {
+                            if (dragX < -80f) onShiftYear(1)
+                            if (dragX > 80f) onShiftYear(-1)
+                        },
+                        onHorizontalDrag = { _, amount -> dragX += amount },
+                    )
+                }
+                .padding(start = 20.dp, end = 8.dp, top = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Text(
+                text = "${year}年",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            if (year == state.today.year) {
+                Text(
+                    text = "今年",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier
+                        .padding(start = 8.dp)
+                        .clip(RoundedCornerShape(percent = 50))
+                        .background(MaterialTheme.colorScheme.primaryContainer)
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+            }
+            Spacer(Modifier.weight(1f))
             IconButton(onClick = { onShiftYear(-1) }) {
                 Icon(
                     Icons.AutoMirrored.Filled.KeyboardArrowLeft,
                     contentDescription = "上一年",
                 )
             }
-            Text(
-                text = "${year}年",
-                modifier = Modifier.weight(1f),
-                textAlign = TextAlign.Center,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
             IconButton(onClick = { onShiftYear(1) }) {
                 Icon(
                     Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -662,8 +899,8 @@ fun YearView(
             columns = GridCells.Fixed(3),
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             items(CalendarDates.yearMonths(year), key = { it.toString() }) { month ->
                 MiniMonth(
@@ -693,81 +930,130 @@ private fun MiniMonth(
     val grid = remember(month, firstDayOfWeek) {
         CalendarDates.monthGrid(month, firstDayOfWeek)
     }
-    val festivalColor = if (LocalIsDark.current) {
-        CalendarColors.festivalDark
-    } else {
-        CalendarColors.festival
-    }
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface,
-        ),
+    val dark = LocalIsDark.current
+    val festivalColor = if (dark) CalendarColors.festivalDark else CalendarColors.festival
+    val isCurrentMonth = month == YearMonth.from(today)
+    val isSelectedMonth = month == YearMonth.from(selectedDate)
+    val sectionShape = RoundedCornerShape(20.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(sectionShape)
+            .then(
+                if (isSelectedMonth) {
+                    Modifier.background(
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                        sectionShape,
+                    )
+                } else {
+                    Modifier
+                },
+            )
+            .padding(horizontal = 6.dp, vertical = 8.dp),
     ) {
-        Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp)) {
+        // 月份标题整行可点进月视图；本月标题走动态主色（不再借节日红）。
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(role = Role.Button) { onOpenMonth(month) }
+                .padding(horizontal = 4.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
                 text = "${month.monthValue}月",
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
-                color = if (month == YearMonth.from(today)) {
-                    festivalColor
+                color = if (isCurrentMonth) {
+                    MaterialTheme.colorScheme.primary
                 } else {
                     MaterialTheme.colorScheme.onSurface
                 },
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(role = Role.Button) { onOpenMonth(month) }
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
             )
-            Row(modifier = Modifier.fillMaxWidth()) {
-                for (dayOfWeek in CalendarDates.weekdayHeader(firstDayOfWeek)) {
-                    Text(
-                        text = CalendarDates.weekdayName(dayOfWeek),
-                        modifier = Modifier.weight(1f),
-                        textAlign = TextAlign.Center,
-                        fontSize = 9.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+            if (isCurrentMonth) {
+                Text(
+                    text = "本月",
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier
+                        .padding(start = 5.dp)
+                        .clip(RoundedCornerShape(percent = 50))
+                        .background(MaterialTheme.colorScheme.primaryContainer)
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                )
             }
-            for (row in 0 until 6) {
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    for (col in 0 until 7) {
-                        val date = grid[row * 7 + col]
-                        val inMonth = YearMonth.from(date) == month
-                        val isToday = date == today
-                        val isSelected = date == selectedDate
-                        val shape = RoundedCornerShape(6.dp)
-                        Column(
+        }
+        Row(modifier = Modifier.fillMaxWidth()) {
+            for (dayOfWeek in CalendarDates.weekdayHeader(firstDayOfWeek)) {
+                Text(
+                    text = CalendarDates.weekdayName(dayOfWeek),
+                    modifier = Modifier.weight(1f),
+                    textAlign = TextAlign.Center,
+                    fontSize = 9.sp,
+                    color = if (dayOfWeek.value >= 6) {
+                        festivalColor
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+        }
+        for (row in 0 until 6) {
+            Row(modifier = Modifier.fillMaxWidth()) {
+                for (col in 0 until 7) {
+                    val date = grid[row * 7 + col]
+                    val inMonth = YearMonth.from(date) == month
+                    if (!inMonth) {
+                        // 原版迷你月补位留空，不画上下月日期，避免同日多处出现。
+                        Spacer(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(24.dp)
-                                .alpha(if (inMonth) 1f else 0.3f)
-                                .clip(shape)
-                                .then(
-                                    when {
-                                        isToday -> Modifier.background(
-                                            MaterialTheme.colorScheme.primaryContainer,
-                                            shape,
-                                        )
-                                        isSelected -> Modifier.border(
-                                            1.dp,
-                                            if (LocalIsDark.current) {
-                                                CalendarColors.selectedBorderDark
-                                            } else {
-                                                CalendarColors.selectedBorder
-                                            },
-                                            shape,
-                                        )
-                                        else -> Modifier
-                                    },
-                                )
-                                .clickable(enabled = inMonth, role = Role.Button) {
-                                    onSelectDay(date)
+                                .height(26.dp),
+                        )
+                        continue
+                    }
+                    val isToday = date == today
+                    val isSelected = date == selectedDate
+                    val shape = RoundedCornerShape(8.dp)
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(26.dp)
+                            .clip(shape)
+                            .then(
+                                if (isSelected) {
+                                    Modifier.border(
+                                        1.dp,
+                                        if (dark) {
+                                            CalendarColors.selectedBorderDark
+                                        } else {
+                                            CalendarColors.selectedBorder
+                                        },
+                                        shape,
+                                    )
+                                } else {
+                                    Modifier
                                 },
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
+                            )
+                            .clickable(role = Role.Button) { onSelectDay(date) },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .then(
+                                    if (isToday) {
+                                        Modifier.background(
+                                            MaterialTheme.colorScheme.primary,
+                                        )
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
+                            contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 text = date.dayOfMonth.toString(),
@@ -778,21 +1064,25 @@ private fun MiniMonth(
                                 } else {
                                     FontWeight.Normal
                                 },
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .size(3.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (inMonth && date in yearEventDates) {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        } else {
-                                            Color.Transparent
-                                        },
-                                    ),
+                                color = if (isToday) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
                             )
                         }
+                        Box(
+                            modifier = Modifier
+                                .size(3.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (date in yearEventDates) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    } else {
+                                        Color.Transparent
+                                    },
+                                ),
+                        )
                     }
                 }
             }
@@ -800,7 +1090,13 @@ private fun MiniMonth(
     }
 }
 
-/** 事件搜索页：标题/地点/备注多词 AND，结果点进详情。 */
+/**
+ * 事件搜索页（原版 agenda_list_search_layout + AgendaListView 逻辑）：
+ * 顶部返回 + 胶囊搜索框，结果按日分组、日期头粘性吸顶
+ * （原版 StickyHeaderListView），组内事件卡（events_card_moto）点进详情。
+ * 标题/地点/备注多词 AND，排序沿用仓库层（今后升序、过去降序）。
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SearchScreen(
     state: HomeUiState,
@@ -856,6 +1152,13 @@ fun SearchScreen(
                     },
                     singleLine = true,
                     shape = RoundedCornerShape(percent = 50),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surface,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor =
+                            MaterialTheme.colorScheme.outlineVariant,
+                    ),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { onSearch(query) }),
                 )
@@ -893,6 +1196,20 @@ fun SearchScreen(
                     )
                 }
                 else -> {
+                    // 按名义日期分组（全天/订阅整天事件与周视图同一归类），
+                    // 组序与组内序沿用仓库层排序，不二次重排。
+                    val grouped = remember(state.searchResults) {
+                        state.searchResults.groupBy { event ->
+                            weekAllDayDates(event)?.first()
+                                ?: Instant.ofEpochMilli(event.beginMillis)
+                                    .atZone(ZoneId.systemDefault()).toLocalDate()
+                        }
+                    }
+                    val listState = rememberLazyListState()
+                    // 新一轮结果回到顶部，不停在上一轮的滚动位置。
+                    LaunchedEffect(state.searchResults) {
+                        listState.scrollToItem(0)
+                    }
                     Text(
                         text = "共 ${state.searchResults.size} 条",
                         fontSize = 13.sp,
@@ -900,6 +1217,7 @@ fun SearchScreen(
                         modifier = Modifier.padding(start = 24.dp, top = 4.dp, bottom = 4.dp),
                     )
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth(),
@@ -911,16 +1229,81 @@ fun SearchScreen(
                         ),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        items(
-                            state.searchResults,
-                            key = { it.eventId to it.beginMillis },
-                        ) { event ->
-                            EventCard(event, onClick = { onEventClick(event) })
+                        for ((date, events) in grouped) {
+                            stickyHeader(key = "search-day-$date") {
+                                SearchDayHeader(date = date, today = state.today)
+                            }
+                            items(
+                                events,
+                                key = { "search-${it.eventId}-${it.beginMillis}" },
+                            ) { event ->
+                                EventCard(event, onClick = { onEventClick(event) })
+                            }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+/**
+ * 搜索结果日期头（原版 agenda_day 分组头逻辑）：日号圆标 + 月日星期，
+ * 今天/明天/昨天附相对标签；吸顶时带页面底色圆角底，不透出下层卡片。
+ */
+@Composable
+private fun SearchDayHeader(date: LocalDate, today: LocalDate) {
+    val relative = when (date) {
+        today -> "今天"
+        today.plusDays(1) -> "明天"
+        today.minusDays(1) -> "昨天"
+        else -> null
+    }
+    val isToday = date == today
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.94f))
+            .padding(horizontal = 4.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(
+                    if (isToday) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer
+                    },
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = date.dayOfMonth.toString(),
+                fontSize = 15.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = if (isToday) {
+                    MaterialTheme.colorScheme.onPrimary
+                } else {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                },
+            )
+        }
+        Text(
+            text = buildString {
+                if (date.year != today.year) append("${date.year}年")
+                append("${date.monthValue}月${date.dayOfMonth}日")
+                append(" 周${CalendarDates.weekdayName(date.dayOfWeek)}")
+                if (relative != null) append(" · $relative")
+            },
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.padding(start = 10.dp),
+        )
     }
 }
 
@@ -941,8 +1324,22 @@ private fun SearchHintCard(
         ),
     ) {
         Column(modifier = Modifier.padding(20.dp)) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Filled.Search,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+            }
             Text(
                 title,
+                modifier = Modifier.padding(top = 12.dp),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
             )

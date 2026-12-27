@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="widget_background">#23271D</color>
-    <color name="widget_text">#F0EDE6</color>
-    <color name="widget_text_secondary">#C2C9B4</color>
-    <color name="widget_today_background">#2C332A</color>
-    <color name="widget_today_border">#9AA695</color>
+    <!-- 小部件深色配色跟随 MD 动态取色（系统色板，Android 12+；minSdk 33 恒可用）。 -->
+    <color name="widget_background">@android:color/system_neutral1_800</color>
+    <color name="widget_text">@android:color/system_neutral1_100</color>
+    <color name="widget_text_secondary">@android:color/system_neutral2_200</color>
+    <color name="widget_today_background">@android:color/system_accent1_700</color>
+    <color name="widget_today_border">@android:color/system_accent1_200</color>
     <color name="widget_festival">#EF9A9A</color>
 </resources>

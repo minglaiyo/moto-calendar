@@ -11,12 +11,10 @@ enum class NightMode(val label: String) {
 
 /**
  * 应用设置（阶段 5）。默认值与前四阶段的既有观感一致：
- * 原版绿主题、跟随系统夜间、农历/黄历/节日/周数全开、周日起始、
+ * 主题色走 MD 动态取色、跟随系统夜间、农历/黄历/节日/周数全开、周日起始、
  * 新建事件提前 15 分钟提醒（与 EventDraft 旧默认一致）。
  */
 data class AppSettings(
-    /** 主题色下标，0..4 对应原版 5 套（绿/青/橙/紫/青绿）。 */
-    val themeIndex: Int = 0,
     val nightMode: NightMode = NightMode.SYSTEM,
     /** 月格农历小字。 */
     val showLunar: Boolean = true,
@@ -36,7 +34,6 @@ data class AppSettings(
     val specialRemindMinuteOfDay: Int = 9 * 60,
 ) {
     fun sanitized(): AppSettings = copy(
-        themeIndex = themeIndex.coerceIn(0, 4),
         defaultReminderMinutes = if (defaultReminderMinutes in REMINDER_OPTIONS) {
             defaultReminderMinutes
         } else {

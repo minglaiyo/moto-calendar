@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- 深色模式启动窗口底色与深色主题背景一致，避免冷启动白闪。 -->
-    <color name="window_background">#12140F</color>
+    <!-- 深色模式启动窗口底色跟随动态取色深色背景，避免冷启动白闪。 -->
+    <color name="window_background">@android:color/system_neutral1_900</color>
 
     <style name="Theme.MotoCalendar" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/window_background</item>

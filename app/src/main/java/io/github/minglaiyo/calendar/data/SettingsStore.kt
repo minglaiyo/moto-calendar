@@ -28,7 +28,6 @@ object SettingsStore {
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val defaults = AppSettings()
         val settings = AppSettings(
-            themeIndex = prefs.getInt("theme_index", defaults.themeIndex),
             nightMode = NightMode.entries.firstOrNull {
                 it.name == prefs.getString("night_mode", null)
             } ?: defaults.nightMode,
@@ -69,7 +68,6 @@ object SettingsStore {
         context.applicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putInt("theme_index", next.themeIndex)
             .putString("night_mode", next.nightMode.name)
             .putBoolean("show_lunar", next.showLunar)
             .putBoolean("show_almanac", next.showAlmanac)

@@ -11,7 +11,6 @@ class AppSettingsTest {
     @Test
     fun defaultsMatchPreviousStages() {
         val settings = AppSettings()
-        assertEquals(0, settings.themeIndex)
         assertTrue(settings.showLunar)
         assertTrue(settings.showAlmanac)
         assertTrue(settings.showFestival)
@@ -23,12 +22,10 @@ class AppSettingsTest {
     @Test
     fun sanitizedClampsOutOfRange() {
         val settings = AppSettings(
-            themeIndex = 99,
             defaultReminderMinutes = 7,
             specialRemindDaysBefore = 99,
             specialRemindMinuteOfDay = 99999,
         ).sanitized()
-        assertEquals(4, settings.themeIndex)
         assertEquals(15, settings.defaultReminderMinutes)
         assertEquals(30, settings.specialRemindDaysBefore)
         assertEquals(24 * 60 - 1, settings.specialRemindMinuteOfDay)

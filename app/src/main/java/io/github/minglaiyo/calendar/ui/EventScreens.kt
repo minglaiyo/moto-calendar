@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -66,6 +67,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.minglaiyo.calendar.data.EventDetail
 import io.github.minglaiyo.calendar.domain.EventDraft
+import io.github.minglaiyo.calendar.domain.EventReminder
 import io.github.minglaiyo.calendar.domain.REMINDER_PRESETS
 import io.github.minglaiyo.calendar.domain.RepeatEnd
 import io.github.minglaiyo.calendar.domain.RepeatFreq
@@ -92,6 +94,7 @@ private val TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm"
 private fun ScreenTopBar(
     title: String,
     onBack: () -> Unit,
+    backEnabled: Boolean = true,
     actions: @Composable () -> Unit = {},
 ) {
     Row(
@@ -100,7 +103,7 @@ private fun ScreenTopBar(
             .padding(start = 8.dp, end = 16.dp, top = 16.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onBack) {
+        IconButton(onClick = onBack, enabled = backEnabled) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
         }
         Text(
@@ -234,7 +237,8 @@ fun EventDetailScreen(
     var confirmDelete by remember { mutableStateOf(false) }
 
     LaunchedEffect(eventId) { viewModel.loadDetail(eventId) }
-    BackHandler(onBack = onBack)
+    // 保存/删除中锁返回，避免回调把人从别的页面拽走。
+    BackHandler(enabled = !state.saving, onBack = onBack)
 
     Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
         Column(
@@ -242,13 +246,15 @@ fun EventDetailScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            val detail = state.detail
-            ScreenTopBar(title = "事件详情", onBack = onBack) {
+            // 只认当前 eventId 的详情，旧请求结果不串页。
+            val detail = state.detail?.takeIf { it.eventId == eventId }
+            ScreenTopBar(title = "事件详情", onBack = onBack, backEnabled = !state.saving) {
                 if (detail != null && detail.canModify) {
                     IconButton(
                         onClick = {
                             if (writeGranted) onEdit(eventId) else onRequestWrite("edit")
                         },
+                        enabled = !state.saving,
                     ) {
                         Icon(Icons.Filled.Edit, contentDescription = "编辑")
                     }
@@ -256,13 +262,14 @@ fun EventDetailScreen(
                         onClick = {
                             if (writeGranted) confirmDelete = true else onRequestWrite("delete")
                         },
+                        enabled = !state.saving,
                     ) {
                         Icon(Icons.Filled.Delete, contentDescription = "删除")
                     }
                 }
             }
             when {
-                state.loading -> Box(
+                state.loading || (detail == null && state.error == null) -> Box(
                     Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center,
                 ) { CircularProgressIndicator() }
@@ -509,11 +516,12 @@ fun EventEditorScreen(
     val initialDraft = state.editorDraft
 
     Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
         ) {
+        Column(modifier = Modifier.fillMaxSize()) {
             if (initialDraft == null) {
                 ScreenTopBar(title = "编辑事件", onBack = onBack)
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -539,13 +547,15 @@ fun EventEditorScreen(
             val validationError = draft.validationError()
 
             fun tryBack() {
+                if (state.saving) return
                 if (dirty) confirmDiscard = true else onBack()
             }
-            BackHandler(onBack = ::tryBack)
+            BackHandler(enabled = !state.saving, onBack = ::tryBack)
 
             ScreenTopBar(
                 title = if (draft.eventId == null) "新建事件" else "编辑事件",
                 onBack = ::tryBack,
+                backEnabled = !state.saving,
             ) {
                 Button(
                     onClick = { viewModel.save(draft) { id -> onSaved(id, draft) } },
@@ -624,6 +634,9 @@ fun EventEditorScreen(
                                         allDay = false,
                                         start = start,
                                         end = if (end.isAfter(start)) end else start.plusHours(1),
+                                        // 全天原时区是 UTC，转定时改回系统时区锚定。
+                                        timeZoneId = draft.timeZoneId
+                                            ?.takeIf { it != "UTC" },
                                     )
                                 }
                             },
@@ -645,6 +658,11 @@ fun EventEditorScreen(
                             dialog = EditorDialog.END_TIME
                         }
                     }
+                    if (!draft.allDay && draft.timeZoneId != null &&
+                        draft.timeZoneId != ZoneId.systemDefault().id
+                    ) {
+                        InfoRow("时区", draft.timeZoneId)
+                    }
                     if (validationError != null && draft.calendarId != null) {
                         Text(
                             validationError,
@@ -656,7 +674,14 @@ fun EventEditorScreen(
                 }
 
                 SectionCard {
-                    ClickRow("重复", draft.repeat.summary()) { dialog = EditorDialog.REPEAT }
+                    if (draft.recurrenceLocked) {
+                        // RDATE/EXDATE/例外实例等复杂结构：重复不可改，防改坏系列。
+                        InfoRow("重复", draft.repeat.summary())
+                    } else {
+                        ClickRow("重复", draft.repeat.summary()) {
+                            dialog = EditorDialog.REPEAT
+                        }
+                    }
                     if (draft.repeat.customRule == null &&
                         draft.repeat.freq != RepeatFreq.NONE
                     ) {
@@ -765,7 +790,9 @@ fun EventEditorScreen(
                             modifier = Modifier.padding(vertical = 8.dp),
                         )
                     }
-                    for (minutes in draft.reminders.sorted()) {
+                    for (reminder in draft.reminders.sortedWith(
+                        compareBy({ it.minutes }, { it.method }),
+                    )) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -773,14 +800,14 @@ fun EventEditorScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                reminderLabel(minutes),
+                                reminderLabel(reminder),
                                 style = MaterialTheme.typography.bodyLarge,
                                 modifier = Modifier.weight(1f),
                             )
                             IconButton(
                                 onClick = {
                                     draft = draft.copy(
-                                        reminders = draft.reminders - minutes,
+                                        reminders = draft.reminders - reminder,
                                     )
                                 },
                             ) {
@@ -797,12 +824,15 @@ fun EventEditorScreen(
 
                 SectionCard {
                     val calendar = state.calendars.firstOrNull { it.id == draft.calendarId }
-                    ClickRow(
-                        "日历",
-                        calendar?.let {
-                            listOfNotNull(it.displayName, it.accountName).joinToString(" · ")
-                        } ?: "没有可写的日历",
-                    ) { dialog = EditorDialog.CALENDAR }
+                    val calendarLabel = calendar?.let {
+                        listOfNotNull(it.displayName, it.accountName).joinToString(" · ")
+                    } ?: "没有可写的日历"
+                    if (draft.eventId == null) {
+                        ClickRow("日历", calendarLabel) { dialog = EditorDialog.CALENDAR }
+                    } else {
+                        // 已有事件禁止换日历（新建+删旧会丢参会人/例外实例）。
+                        InfoRow("日历", calendarLabel)
+                    }
                     Text(
                         "颜色",
                         style = MaterialTheme.typography.bodyMedium,
@@ -1054,15 +1084,21 @@ fun EventEditorScreen(
                         text = {
                             Column {
                                 for (minutes in REMINDER_PRESETS) {
-                                    if (minutes in draft.reminders) continue
+                                    if (draft.reminders.any {
+                                            it.minutes == minutes &&
+                                                it.method == EventReminder.METHOD_ALERT
+                                        }
+                                    ) {
+                                        continue
+                                    }
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(16.dp))
                                             .clickable(role = Role.Button) {
                                                 draft = draft.copy(
-                                                    reminders = (draft.reminders + minutes)
-                                                        .sorted(),
+                                                    reminders = (draft.reminders + EventReminder(minutes))
+                                                        .sortedBy { it.minutes },
                                                 )
                                                 dialog = EditorDialog.NONE
                                             }
@@ -1098,8 +1134,9 @@ fun EventEditorScreen(
                                             val minutes = customMinutes.toIntOrNull()
                                             if (minutes != null && minutes >= 0) {
                                                 draft = draft.copy(
-                                                    reminders = (draft.reminders + minutes)
-                                                        .distinct().sorted(),
+                                                    reminders = (draft.reminders + EventReminder(minutes))
+                                                        .distinct()
+                                                        .sortedBy { it.minutes },
                                                 )
                                                 dialog = EditorDialog.NONE
                                             }
@@ -1137,6 +1174,21 @@ fun EventEditorScreen(
                     },
                 )
             }
+        }
+        // 保存中盖一层拦截触摸，字段改不了、导航也锁了（BackHandler/返回键）。
+        if (state.saving) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember {
+                            MutableInteractionSource()
+                        },
+                        indication = null,
+                        onClick = {},
+                    ),
+            )
+        }
         }
     }
 }

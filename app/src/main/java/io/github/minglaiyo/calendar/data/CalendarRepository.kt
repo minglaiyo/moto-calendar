@@ -1,22 +1,26 @@
 package io.github.minglaiyo.calendar.data
 
 import android.Manifest
+import android.content.ContentProviderOperation
 import android.content.ContentUris
+import android.content.OperationApplicationException
 import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.RemoteException
 import android.provider.CalendarContract
 import androidx.core.content.ContextCompat
 import io.github.minglaiyo.calendar.domain.EventDraft
+import io.github.minglaiyo.calendar.domain.EventReminder
 import io.github.minglaiyo.calendar.domain.RepeatState
 import io.github.minglaiyo.calendar.domain.durationString
 import io.github.minglaiyo.calendar.domain.parseDurationMillis
+import io.github.minglaiyo.calendar.domain.parseZoneIdOrNull
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.ZoneOffset
-import java.util.TimeZone
 
 /** 系统日历里的一条事件实例（重复事件已由 Instances 展开）。 */
 data class CalendarEvent(
@@ -79,15 +83,22 @@ data class EventDetail(
     val endMillis: Long,
     val timeZoneId: String?,
     val repeat: RepeatState,
-    /** 提醒提前量（分钟），升序。 */
-    val reminders: List<Int>,
+    /** 提醒（提前量+方式），按提前量升序。 */
+    val reminders: List<EventReminder>,
     val color: Int?,
     val calendar: CalendarInfo?,
+    /** RDATE/EXDATE/例外实例等复杂结构：锁定重复编辑，避免改坏系列。 */
+    val hasComplexRecurrence: Boolean = false,
 ) {
     val canModify: Boolean get() = calendar?.canModify == true
 
     fun toDraft(zone: ZoneId = ZoneId.systemDefault()): EventDraft {
-        val effectiveZone = if (allDay) ZoneOffset.UTC else zone
+        // 定时事件按原时区读墙钟时间，保存时也按原时区写回，不重新锚定。
+        val effectiveZone = if (allDay) {
+            ZoneOffset.UTC
+        } else {
+            parseZoneIdOrNull(timeZoneId) ?: zone
+        }
         val start = Instant.ofEpochMilli(startMillis).atZone(effectiveZone).toLocalDateTime()
         val end = Instant.ofEpochMilli(endMillis).atZone(effectiveZone).toLocalDateTime()
         return EventDraft(
@@ -103,6 +114,8 @@ data class EventDetail(
             repeat = repeat,
             reminders = reminders,
             color = color,
+            timeZoneId = timeZoneId,
+            recurrenceLocked = hasComplexRecurrence,
         )
     }
 }
@@ -292,6 +305,9 @@ class CalendarRepository(private val context: Context) {
             CalendarContract.Events.EVENT_TIMEZONE,
             CalendarContract.Events.RRULE,
             CalendarContract.Events.EVENT_COLOR,
+            CalendarContract.Events.RDATE,
+            CalendarContract.Events.EXDATE,
+            CalendarContract.Events.ORIGINAL_ID,
         )
         return try {
             context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
@@ -313,6 +329,13 @@ class CalendarRepository(private val context: Context) {
                         ?.let { startMillis + it }
                     ?: startMillis + if (allDay) 86_400_000L else 3_600_000L
                 val colorIndex = cursor.getColumnIndex(CalendarContract.Events.EVENT_COLOR)
+                val timeZoneId = stringOrNull(CalendarContract.Events.EVENT_TIMEZONE)
+                val eventZone = parseZoneIdOrNull(timeZoneId) ?: ZoneId.systemDefault()
+                val hasComplexRecurrence =
+                    !stringOrNull(CalendarContract.Events.RDATE).isNullOrBlank() ||
+                        !stringOrNull(CalendarContract.Events.EXDATE).isNullOrBlank() ||
+                        longOrNull(CalendarContract.Events.ORIGINAL_ID) != null ||
+                        hasExceptionInstances(eventId)
                 EventDetail(
                     eventId = eventId,
                     calendarId = calendarId,
@@ -324,8 +347,11 @@ class CalendarRepository(private val context: Context) {
                     allDay = allDay,
                     startMillis = startMillis,
                     endMillis = endMillis,
-                    timeZoneId = stringOrNull(CalendarContract.Events.EVENT_TIMEZONE),
-                    repeat = RepeatState.parse(stringOrNull(CalendarContract.Events.RRULE)),
+                    timeZoneId = timeZoneId,
+                    repeat = RepeatState.parse(
+                        stringOrNull(CalendarContract.Events.RRULE),
+                        eventZone,
+                    ),
                     reminders = queryReminders(eventId),
                     color = if (colorIndex >= 0 && !cursor.isNull(colorIndex)) {
                         cursor.getInt(colorIndex).takeIf { it != 0 }
@@ -333,6 +359,7 @@ class CalendarRepository(private val context: Context) {
                         null
                     },
                     calendar = queryCalendars().firstOrNull { it.id == calendarId },
+                    hasComplexRecurrence = hasComplexRecurrence,
                 )
             }
         } catch (_: SecurityException) {
@@ -342,24 +369,60 @@ class CalendarRepository(private val context: Context) {
         }
     }
 
-    private fun queryReminders(eventId: Long): List<Int> {
+    /** 该系列是否有例外实例（ORIGINAL_ID 指向本事件的行）。 */
+    private fun hasExceptionInstances(eventId: Long): Boolean {
+        if (ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_CALENDAR,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) return false
+        return try {
+            context.contentResolver.query(
+                CalendarContract.Events.CONTENT_URI,
+                arrayOf(CalendarContract.Events._ID),
+                "${CalendarContract.Events.ORIGINAL_ID} = ?",
+                arrayOf(eventId.toString()),
+                null,
+            )?.use { cursor -> cursor.moveToFirst() } ?: false
+        } catch (_: SecurityException) {
+            false
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+    }
+
+    private fun queryReminders(eventId: Long): List<EventReminder> {
         if (ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.READ_CALENDAR,
             ) != PackageManager.PERMISSION_GRANTED
         ) return emptyList()
-        val minutes = mutableListOf<Int>()
+        val reminders = mutableListOf<EventReminder>()
         try {
             context.contentResolver.query(
                 CalendarContract.Reminders.CONTENT_URI,
-                arrayOf(CalendarContract.Reminders.MINUTES),
+                arrayOf(
+                    CalendarContract.Reminders.MINUTES,
+                    CalendarContract.Reminders.METHOD,
+                ),
                 "${CalendarContract.Reminders.EVENT_ID} = ?",
                 arrayOf(eventId.toString()),
                 "${CalendarContract.Reminders.MINUTES} ASC",
             )?.use { cursor ->
-                val index = cursor.getColumnIndexOrThrow(CalendarContract.Reminders.MINUTES)
+                val minutesIndex =
+                    cursor.getColumnIndexOrThrow(CalendarContract.Reminders.MINUTES)
+                val methodIndex = cursor.getColumnIndex(CalendarContract.Reminders.METHOD)
                 while (cursor.moveToNext()) {
-                    if (!cursor.isNull(index)) minutes += cursor.getInt(index)
+                    if (!cursor.isNull(minutesIndex)) {
+                        reminders += EventReminder(
+                            minutes = cursor.getInt(minutesIndex),
+                            method = if (methodIndex >= 0 && !cursor.isNull(methodIndex)) {
+                                cursor.getInt(methodIndex)
+                            } else {
+                                EventReminder.METHOD_ALERT
+                            },
+                        )
+                    }
                 }
             }
         } catch (_: SecurityException) {
@@ -367,12 +430,14 @@ class CalendarRepository(private val context: Context) {
         } catch (_: IllegalArgumentException) {
             return emptyList()
         }
-        return minutes
+        return reminders
     }
 
     /**
-     * 保存草稿：新建返回新 id，编辑返回原 id；换了日历则插入新事件再删旧的
-     * （同步日历不允许直接改 CALENDAR_ID），返回新 id。失败返回 null。
+     * 保存草稿：新建返回新 id，编辑返回原 id，失败返回 null。
+     * 已有事件禁止换日历：新建+删旧会丢参会人/UID/例外实例，
+     * 删旧失败还会留两个事件；阶段 1 直接拒绝（UI 也不给选）。
+     * 提醒替换失败同样报失败，不静默报成功。
      */
     fun saveEvent(draft: EventDraft): Long? {
         if (ContextCompat.checkSelfPermission(
@@ -389,20 +454,17 @@ class CalendarRepository(private val context: Context) {
                 existingId == null -> insertEvent(values, draft.reminders)
                 else -> {
                     val current = queryEvent(existingId)
-                    if (current != null && current.calendarId != calendarId) {
-                        val newId = insertEvent(values, draft.reminders) ?: return null
-                        deleteEvent(existingId)
-                        newId
-                    } else {
-                        val uri = ContentUris.withAppendedId(
-                            CalendarContract.Events.CONTENT_URI,
-                            existingId,
-                        )
-                        val updated = context.contentResolver.update(uri, values, null, null)
-                        if (updated <= 0) return null
-                        replaceReminders(existingId, draft.reminders)
-                        existingId
-                    }
+                    if (current != null && current.calendarId != calendarId) return null
+                    // 更新不写 CALENDAR_ID，杜绝任何路径把事件挪到别的日历。
+                    values.remove(CalendarContract.Events.CALENDAR_ID)
+                    val uri = ContentUris.withAppendedId(
+                        CalendarContract.Events.CONTENT_URI,
+                        existingId,
+                    )
+                    val updated = context.contentResolver.update(uri, values, null, null)
+                    if (updated <= 0) return null
+                    if (!replaceReminders(existingId, draft.reminders)) return null
+                    existingId
                 }
             }
         } catch (_: SecurityException) {
@@ -412,7 +474,7 @@ class CalendarRepository(private val context: Context) {
         }
     }
 
-    private fun insertEvent(values: ContentValues, reminders: List<Int>): Long? {
+    private fun insertEvent(values: ContentValues, reminders: List<EventReminder>): Long? {
         if (ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.WRITE_CALENDAR,
@@ -421,34 +483,51 @@ class CalendarRepository(private val context: Context) {
         val uri = context.contentResolver.insert(CalendarContract.Events.CONTENT_URI, values)
             ?: return null
         val id = ContentUris.parseId(uri)
-        replaceReminders(id, reminders)
+        if (!replaceReminders(id, reminders)) {
+            // 提醒没写成则回滚刚插入的事件，避免留半成品还报失败让人重试出重复。
+            deleteEvent(id)
+            return null
+        }
         return id
     }
 
-    /** 提醒整表替换：先删该事件全部提醒再逐条插入（METHOD_ALERT）。 */
-    private fun replaceReminders(eventId: Long, reminders: List<Int>) {
+    /**
+     * 提醒整表替换：删除+插入走一个 applyBatch（原子），方式原样保留；
+     * 成功返回 true，任何失败返回 false 由调用方报出来。
+     */
+    private fun replaceReminders(eventId: Long, reminders: List<EventReminder>): Boolean {
         if (ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.WRITE_CALENDAR,
             ) != PackageManager.PERMISSION_GRANTED
-        ) return
-        try {
-            context.contentResolver.delete(
-                CalendarContract.Reminders.CONTENT_URI,
+        ) return false
+        val operations = ArrayList<ContentProviderOperation>()
+        operations += ContentProviderOperation
+            .newDelete(CalendarContract.Reminders.CONTENT_URI)
+            .withSelection(
                 "${CalendarContract.Reminders.EVENT_ID} = ?",
                 arrayOf(eventId.toString()),
             )
-            for (minutes in reminders.distinct()) {
-                val values = ContentValues().apply {
-                    put(CalendarContract.Reminders.EVENT_ID, eventId)
-                    put(CalendarContract.Reminders.MINUTES, minutes)
-                    put(CalendarContract.Reminders.METHOD, CalendarContract.Reminders.METHOD_ALERT)
-                }
-                context.contentResolver.insert(CalendarContract.Reminders.CONTENT_URI, values)
-            }
+            .build()
+        for (reminder in reminders.distinct()) {
+            operations += ContentProviderOperation
+                .newInsert(CalendarContract.Reminders.CONTENT_URI)
+                .withValue(CalendarContract.Reminders.EVENT_ID, eventId)
+                .withValue(CalendarContract.Reminders.MINUTES, reminder.minutes)
+                .withValue(CalendarContract.Reminders.METHOD, reminder.method)
+                .build()
+        }
+        return try {
+            context.contentResolver.applyBatch(CalendarContract.AUTHORITY, operations)
+            true
         } catch (_: SecurityException) {
-            // 事件本身已保存，提醒失败不回滚（详情页能看到实际提醒）。
+            false
         } catch (_: IllegalArgumentException) {
+            false
+        } catch (_: RemoteException) {
+            false
+        } catch (_: OperationApplicationException) {
+            false
         }
     }
 
@@ -470,7 +549,8 @@ class CalendarRepository(private val context: Context) {
     }
 
     private fun EventDraft.toContentValues(calendarId: Long): ContentValues {
-        val zone = ZoneId.systemDefault()
+        // 按草稿时区（原事件时区优先）锚定，异时区系列不被重新锚到系统时区。
+        val zone = effectiveZone()
         val start = startMillis(zone)
         val end = endMillis(zone)
         val rrule = repeat.toRrule(allDay, zone)
@@ -481,10 +561,10 @@ class CalendarRepository(private val context: Context) {
             put(CalendarContract.Events.DESCRIPTION, description.trim())
             put(CalendarContract.Events.ALL_DAY, if (allDay) 1 else 0)
             put(CalendarContract.Events.DTSTART, start)
-            // 全天事件时区固定 UTC（Provider 约束），定时事件用系统时区。
+            // 全天事件时区固定 UTC（Provider 约束），定时事件保留原时区。
             put(
                 CalendarContract.Events.EVENT_TIMEZONE,
-                if (allDay) "UTC" else TimeZone.getDefault().id,
+                if (allDay) "UTC" else zone.id,
             )
             if (rrule != null) {
                 // 重复事件必须 DURATION + RRULE，DTEND 必须为空。

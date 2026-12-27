@@ -6,6 +6,8 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import java.time.format.ResolverStyle
+import java.util.Base64
 
 /** 重复频率（RRULE FREQ）。NONE 表示不重复。 */
 enum class RepeatFreq(val rruleValue: String, val label: String, val unitLabel: String) {
@@ -77,19 +79,35 @@ data class RepeatState(
     }
 
     companion object {
-        private val BASIC_DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd")
+        private val BASIC_DATE: DateTimeFormatter =
+            DateTimeFormatter.ofPattern("uuuuMMdd").withResolverStyle(ResolverStyle.STRICT)
         private val UTC_DATE_TIME: DateTimeFormatter =
-            DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC)
+            DateTimeFormatter.ofPattern("uuuuMMdd'T'HHmmss'Z'")
+                .withResolverStyle(ResolverStyle.STRICT)
+                .withZone(ZoneOffset.UTC)
+        private val LOCAL_DATE_TIME: DateTimeFormatter =
+            DateTimeFormatter.ofPattern("uuuuMMdd'T'HHmmss")
+                .withResolverStyle(ResolverStyle.STRICT)
 
-        /** 解析 RRULE；复杂规则返回 customRule 原样保留。 */
+        /**
+         * 解析 RRULE；复杂规则返回 customRule 原样保留。
+         * 严格匹配才走标准模型：任何键重复/畸形、INTERVAL/COUNT 非法、
+         * COUNT 与 UNTIL 同存、UNTIL 解析失败或不是当天 23:59:59，
+         * 都整条转 customRule——否则只改标题也可能把有限系列改成无限，
+         * 或把截止时刻推迟到日终多展开一次。
+         */
         fun parse(rrule: String?, zone: ZoneId = ZoneId.systemDefault()): RepeatState {
             if (rrule.isNullOrBlank()) return RepeatState()
-            val parts = rrule.split(';')
-                .mapNotNull { part ->
-                    val kv = part.split('=', limit = 2)
-                    if (kv.size == 2) kv[0].trim().uppercase() to kv[1].trim() else null
+            val parts = mutableMapOf<String, String>()
+            for (part in rrule.split(';')) {
+                val kv = part.split('=', limit = 2)
+                if (kv.size != 2) return RepeatState(customRule = rrule)
+                val key = kv[0].trim().uppercase()
+                val value = kv[1].trim()
+                if (key.isEmpty() || value.isEmpty() || parts.put(key, value) != null) {
+                    return RepeatState(customRule = rrule)
                 }
-                .toMap()
+            }
             val freq = RepeatFreq.entries.firstOrNull {
                 it != RepeatFreq.NONE && it.rruleValue == parts["FREQ"]?.uppercase()
             } ?: return RepeatState(customRule = rrule)
@@ -97,39 +115,95 @@ data class RepeatState(
             if (parts.keys.any { it !in setOf("FREQ", "INTERVAL", "COUNT", "UNTIL") }) {
                 return RepeatState(customRule = rrule)
             }
-            val interval = parts["INTERVAL"]?.toIntOrNull()?.coerceAtLeast(1) ?: 1
-            val count = parts["COUNT"]?.toIntOrNull()
+            val intervalRaw = parts["INTERVAL"]
+            val interval = if (intervalRaw == null) {
+                1
+            } else {
+                intervalRaw.toIntOrNull()?.takeIf { it >= 1 }
+                    ?: return RepeatState(customRule = rrule)
+            }
+            val countRaw = parts["COUNT"]
+            val count = if (countRaw == null) {
+                null
+            } else {
+                countRaw.toIntOrNull()?.takeIf { it >= 1 }
+                    ?: return RepeatState(customRule = rrule)
+            }
             val untilRaw = parts["UNTIL"]
+            if (count != null && untilRaw != null) return RepeatState(customRule = rrule)
             return when {
                 count != null -> RepeatState(
                     freq = freq,
                     interval = interval,
                     end = RepeatEnd.COUNT,
-                    count = count.coerceAtLeast(1),
+                    count = count,
                 )
-                untilRaw != null -> RepeatState(
-                    freq = freq,
-                    interval = interval,
-                    end = RepeatEnd.UNTIL,
-                    untilDate = parseUntil(untilRaw, zone),
-                )
+                untilRaw != null -> {
+                    val untilDate = parseUntil(untilRaw, zone)
+                        ?: return RepeatState(customRule = rrule)
+                    RepeatState(
+                        freq = freq,
+                        interval = interval,
+                        end = RepeatEnd.UNTIL,
+                        untilDate = untilDate,
+                    )
+                }
                 else -> RepeatState(freq = freq, interval = interval)
             }
         }
 
+        /**
+         * UNTIL 只认三种可无损往返的形态：日期（全天）、
+         * 事件时区当天 23:59:59 的 UTC 时间戳、本地 23:59:59。
+         * 其他时刻返回 null，整条规则转 customRule 原样保留。
+         */
         private fun parseUntil(raw: String, zone: ZoneId): LocalDate? = try {
             when {
                 raw.length == 8 -> LocalDate.parse(raw, BASIC_DATE)
-                raw.endsWith("Z") -> Instant.from(UTC_DATE_TIME.parse(raw))
-                    .atZone(zone).toLocalDate()
-                else -> LocalDateTime.parse(
-                    raw,
-                    DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss"),
-                ).toLocalDate()
+                raw.endsWith("Z") -> {
+                    val zoned = Instant.from(UTC_DATE_TIME.parse(raw)).atZone(zone)
+                    if (zoned.toLocalTime() == java.time.LocalTime.of(23, 59, 59)) {
+                        zoned.toLocalDate()
+                    } else {
+                        null
+                    }
+                }
+                else -> {
+                    val local = LocalDateTime.parse(raw, LOCAL_DATE_TIME)
+                    if (local.toLocalTime() == java.time.LocalTime.of(23, 59, 59)) {
+                        local.toLocalDate()
+                    } else {
+                        null
+                    }
+                }
             }
         } catch (_: Exception) {
             null
         }
+    }
+}
+
+/**
+ * 一条提醒：提前量 + 方式。method 与 CalendarContract.Reminders.METHOD_* 同值
+ * （0 默认 / 1 弹窗 / 2 邮件 / 3 短信），整表替换时原样保留，
+ * 不能把邮件/短信提醒全改成弹窗。
+ */
+data class EventReminder(val minutes: Int, val method: Int = METHOD_ALERT) {
+    companion object {
+        const val METHOD_DEFAULT = 0
+        const val METHOD_ALERT = 1
+        const val METHOD_EMAIL = 2
+        const val METHOD_SMS = 3
+    }
+}
+
+fun reminderLabel(reminder: EventReminder): String {
+    val base = reminderLabel(reminder.minutes)
+    return when (reminder.method) {
+        EventReminder.METHOD_EMAIL -> "$base（邮件）"
+        EventReminder.METHOD_SMS -> "$base（短信）"
+        EventReminder.METHOD_DEFAULT, EventReminder.METHOD_ALERT -> base
+        else -> "$base（方式 ${reminder.method}）"
     }
 }
 
@@ -201,11 +275,20 @@ data class EventDraft(
     val start: LocalDateTime,
     val end: LocalDateTime,
     val repeat: RepeatState = RepeatState(),
-    /** 提醒提前量（分钟），可多条。 */
-    val reminders: List<Int> = listOf(15),
+    /** 提醒（提前量+方式），可多条。 */
+    val reminders: List<EventReminder> = listOf(EventReminder(15)),
     /** 事件颜色 ARGB；null = 跟随日历颜色。 */
     val color: Int? = null,
+    /**
+     * 原事件时区 id（编辑已有定时事件时保留，读写都按它锚定，
+     * 不能把异时区系列重新锚到系统时区）；null = 系统时区。
+     */
+    val timeZoneId: String? = null,
+    /** 复杂事件（RDATE/EXDATE/例外实例）锁定重复编辑，避免改坏系列。 */
+    val recurrenceLocked: Boolean = false,
 ) {
+    /** 草稿墙钟时间所在的时区：原时区优先，解析不了回退系统时区。 */
+    fun effectiveZone(): ZoneId = parseZoneIdOrNull(timeZoneId) ?: ZoneId.systemDefault()
     /** 校验错误文案；null 表示可保存。 */
     fun validationError(): String? = when {
         calendarId == null -> "没有可写的日历"
@@ -217,8 +300,8 @@ data class EventDraft(
         else -> null
     }
 
-    /** 写 Provider 的 DTSTART 毫秒：全天按 UTC 午夜，定时按本地时区。 */
-    fun startMillis(zone: ZoneId = ZoneId.systemDefault()): Long =
+    /** 写 Provider 的 DTSTART 毫秒：全天按 UTC 午夜，定时按草稿时区（原时区优先）。 */
+    fun startMillis(zone: ZoneId = effectiveZone()): Long =
         if (allDay) {
             start.toLocalDate().atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
         } else {
@@ -226,11 +309,100 @@ data class EventDraft(
         }
 
     /** 写 Provider 的 DTEND 毫秒：全天为最后一天的次日 UTC 午夜（不含）。 */
-    fun endMillis(zone: ZoneId = ZoneId.systemDefault()): Long =
+    fun endMillis(zone: ZoneId = effectiveZone()): Long =
         if (allDay) {
             end.toLocalDate().plusDays(1).atStartOfDay(ZoneOffset.UTC)
                 .toInstant().toEpochMilli()
         } else {
             end.atZone(zone).toInstant().toEpochMilli()
         }
+}
+
+/** 时区 id 解析；空/非法返回 null（调用方回退系统时区）。 */
+fun parseZoneIdOrNull(id: String?): ZoneId? {
+    if (id.isNullOrBlank()) return null
+    return try {
+        ZoneId.of(id)
+    } catch (_: Exception) {
+        null
+    }
+}
+
+/**
+ * 草稿序列化（进程死亡后从 SavedStateHandle 恢复未保存输入）。
+ * 字符串字段 Base64，避免分隔符冲突；解析失败返回 null。
+ */
+fun EventDraft.encodeToString(): String {
+    fun b64(value: String?): String =
+        if (value == null) {
+            ""
+        } else {
+            Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(value.toByteArray(Charsets.UTF_8))
+        }
+    return listOf(
+        "1",
+        eventId?.toString().orEmpty(),
+        calendarId?.toString().orEmpty(),
+        b64(title),
+        b64(location),
+        b64(description),
+        if (allDay) "1" else "0",
+        start.toString(),
+        end.toString(),
+        repeat.freq.name,
+        repeat.interval.toString(),
+        repeat.end.name,
+        repeat.count.toString(),
+        repeat.untilDate?.toString().orEmpty(),
+        b64(repeat.customRule),
+        reminders.joinToString(",") { "${it.minutes}:${it.method}" },
+        color?.toString().orEmpty(),
+        b64(timeZoneId),
+        if (recurrenceLocked) "1" else "0",
+    ).joinToString("|")
+}
+
+fun decodeEventDraft(encoded: String?): EventDraft? {
+    if (encoded.isNullOrBlank()) return null
+    return try {
+        val fields = encoded.split('|')
+        if (fields.size != 19 || fields[0] != "1") return null
+        fun unb64(value: String): String? =
+            if (value.isEmpty()) {
+                null
+            } else {
+                String(Base64.getUrlDecoder().decode(value), Charsets.UTF_8)
+            }
+        EventDraft(
+            eventId = fields[1].toLongOrNull(),
+            calendarId = fields[2].toLongOrNull(),
+            title = unb64(fields[3]).orEmpty(),
+            location = unb64(fields[4]).orEmpty(),
+            description = unb64(fields[5]).orEmpty(),
+            allDay = fields[6] == "1",
+            start = LocalDateTime.parse(fields[7]),
+            end = LocalDateTime.parse(fields[8]),
+            repeat = RepeatState(
+                freq = RepeatFreq.valueOf(fields[9]),
+                interval = fields[10].toInt(),
+                end = RepeatEnd.valueOf(fields[11]),
+                count = fields[12].toInt(),
+                untilDate = fields[13].takeIf { it.isNotEmpty() }?.let { LocalDate.parse(it) },
+                customRule = unb64(fields[14]),
+            ),
+            reminders = fields[15].takeIf { it.isNotEmpty() }
+                ?.split(',')
+                ?.map { pair ->
+                    val kv = pair.split(':', limit = 2)
+                    EventReminder(kv[0].toInt(), kv.getOrNull(1)?.toInt() ?: EventReminder.METHOD_ALERT)
+                }
+                ?: emptyList(),
+            color = fields[16].toIntOrNull(),
+            timeZoneId = unb64(fields[17]),
+            recurrenceLocked = fields[18] == "1",
+        )
+    } catch (_: Exception) {
+        null
+    }
 }

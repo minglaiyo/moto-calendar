@@ -177,10 +177,27 @@ fun HomeScreen(
             return
         }
         "editor" -> {
+            // 进程死亡恢复到编辑器但草稿没恢复出来（如加载中被杀）时重新准备，
+            // 不留死页；有恢复草稿/正在加载/已报错则不动。
+            LaunchedEffect(Unit) {
+                val eventState = eventViewModel.uiState.value
+                if (eventState.editorDraft == null && !eventState.loading &&
+                    eventState.error == null
+                ) {
+                    if (detailEventId > 0) {
+                        eventViewModel.prepareEditDraft(detailEventId)
+                    } else {
+                        eventViewModel.prepareNewDraft(state.selectedDate)
+                    }
+                }
+            }
             EventEditorScreen(
                 sessionKey = editorSession,
                 viewModel = eventViewModel,
-                onBack = { screen = if (detailEventId > 0) "detail" else "home" },
+                onBack = {
+                    eventViewModel.clearEditorDraft()
+                    screen = if (detailEventId > 0) "detail" else "home"
+                },
                 onSaved = { savedId, draft ->
                     detailEventId = savedId
                     detailBeginMillis = draft.startMillis()

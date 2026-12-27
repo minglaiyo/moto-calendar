@@ -1,6 +1,9 @@
 package io.github.minglaiyo.calendar
 
 import io.github.minglaiyo.calendar.domain.EventDraft
+import io.github.minglaiyo.calendar.domain.EventReminder
+import io.github.minglaiyo.calendar.domain.decodeEventDraft
+import io.github.minglaiyo.calendar.domain.encodeToString
 import io.github.minglaiyo.calendar.domain.RepeatEnd
 import io.github.minglaiyo.calendar.domain.RepeatFreq
 import io.github.minglaiyo.calendar.domain.RepeatState
@@ -60,6 +63,85 @@ class EventDraftTest {
 
         assertEquals(RepeatFreq.NONE, RepeatState.parse(null).freq)
         assertEquals(RepeatFreq.NONE, RepeatState.parse("").freq)
+    }
+
+    @Test
+    fun `rrule strict parse falls back to custom`() {
+        val shanghai = ZoneId.of("Asia/Shanghai")
+        // UNTIL 解析失败/非法日期：整条保留，不能丢成无限系列。
+        assertEquals(
+            "FREQ=DAILY;UNTIL=garbage",
+            RepeatState.parse("FREQ=DAILY;UNTIL=garbage", shanghai).customRule,
+        )
+        assertEquals(
+            "FREQ=DAILY;UNTIL=20270230",
+            RepeatState.parse("FREQ=DAILY;UNTIL=20270230", shanghai).customRule,
+        )
+        // 非日终 UNTIL：重建为 23:59:59 会多一次，整条保留。
+        assertEquals(
+            "FREQ=DAILY;UNTIL=20270131T100000Z",
+            RepeatState.parse("FREQ=DAILY;UNTIL=20270131T100000Z", shanghai).customRule,
+        )
+        // COUNT+UNTIL 同存、INTERVAL/COUNT 非法、键重复：整条保留。
+        assertEquals(
+            "FREQ=DAILY;COUNT=5;UNTIL=20270131",
+            RepeatState.parse("FREQ=DAILY;COUNT=5;UNTIL=20270131", shanghai).customRule,
+        )
+        assertEquals(
+            "FREQ=DAILY;INTERVAL=0",
+            RepeatState.parse("FREQ=DAILY;INTERVAL=0", shanghai).customRule,
+        )
+        assertEquals(
+            "FREQ=DAILY;COUNT=abc",
+            RepeatState.parse("FREQ=DAILY;COUNT=abc", shanghai).customRule,
+        )
+        assertEquals(
+            "FREQ=DAILY;FREQ=WEEKLY",
+            RepeatState.parse("FREQ=DAILY;FREQ=WEEKLY", shanghai).customRule,
+        )
+        // 上海 2027-01-31 23:59:59 = UTC 15:59:59，可无损往返。
+        val until = RepeatState.parse("FREQ=DAILY;UNTIL=20270131T155959Z", shanghai)
+        assertEquals(LocalDate.of(2027, 1, 31), until.untilDate)
+        assertEquals(
+            "FREQ=DAILY;UNTIL=20270131T155959Z",
+            until.toRrule(allDay = false, zone = shanghai),
+        )
+    }
+
+    @Test
+    fun `draft encode decode roundtrip`() {
+        val draft = EventDraft(
+            eventId = 42,
+            calendarId = 7,
+            title = "标题|含分隔符",
+            location = "纽约",
+            description = "备注\n第二行",
+            allDay = false,
+            start = LocalDateTime.of(2027, 1, 1, 9, 0),
+            end = LocalDateTime.of(2027, 1, 1, 10, 0),
+            repeat = RepeatState(
+                freq = RepeatFreq.WEEKLY,
+                interval = 2,
+                end = RepeatEnd.UNTIL,
+                untilDate = LocalDate.of(2027, 6, 30),
+            ),
+            reminders = listOf(
+                EventReminder(15),
+                EventReminder(60, EventReminder.METHOD_EMAIL),
+            ),
+            color = 0xFFE53935.toInt(),
+            timeZoneId = "America/New_York",
+            recurrenceLocked = true,
+        )
+        assertEquals(draft, decodeEventDraft(draft.encodeToString()))
+        assertNull(decodeEventDraft(null))
+        assertNull(decodeEventDraft("garbage"))
+        // 异时区草稿按原时区锚定：纽约 9 点 = UTC 14 点（冬令时）。
+        assertEquals(
+            LocalDateTime.of(2027, 1, 1, 14, 0)
+                .atZone(ZoneId.of("UTC")).toInstant().toEpochMilli(),
+            draft.startMillis(),
+        )
     }
 
     @Test

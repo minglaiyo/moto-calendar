@@ -2,15 +2,19 @@ package io.github.minglaiyo.calendar.ui
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import io.github.minglaiyo.calendar.data.CalendarInfo
 import io.github.minglaiyo.calendar.data.CalendarRepository
 import io.github.minglaiyo.calendar.data.EventDetail
 import io.github.minglaiyo.calendar.domain.EventDraft
+import io.github.minglaiyo.calendar.domain.decodeEventDraft
+import io.github.minglaiyo.calendar.domain.encodeToString
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,26 +32,65 @@ data class EventUiState(
     val error: String? = null,
 )
 
-/** 事件详情/编辑的数据层：详情加载、编辑器草稿准备、保存、删除。 */
-class EventViewModel(application: Application) : AndroidViewModel(application) {
+/**
+ * 事件详情/编辑的数据层：详情加载、编辑器草稿准备、保存、删除。
+ *
+ * 竞态防护：详情/准备共用一个 Job + generation，旧请求后到不覆盖新页面
+ * （看 A 慢加载、返回打开 B，A 的结果不能盖掉 B 更不能删错）；
+ * 保存/删除期间 saving 锁导航（UI 层），回调只认当前 generation。
+ * 草稿同步写 SavedStateHandle，进程死亡恢复后编辑器不死页、输入不丢。
+ */
+class EventViewModel(
+    application: Application,
+    private val savedStateHandle: SavedStateHandle,
+) : AndroidViewModel(application) {
 
     private val repository = CalendarRepository(application)
 
-    /** 编辑器当前草稿（旋转重建时恢复未保存输入；prepare 时清空）。 */
+    /** 编辑器当前草稿（旋转/进程死亡恢复未保存输入；prepare 时清空）。 */
     var currentDraft: EventDraft? = null
         private set
-
-    fun onDraftChanged(draft: EventDraft) {
-        currentDraft = draft
-    }
 
     private val _uiState = MutableStateFlow(EventUiState())
     val uiState: StateFlow<EventUiState> = _uiState.asStateFlow()
 
+    private var loadJob: Job? = null
+    private var generation = 0
+
+    init {
+        // 进程死亡恢复：草稿还在就直接进编辑器，并补查日历列表。
+        val restored = decodeEventDraft(savedStateHandle[KEY_DRAFT])
+        if (restored != null) {
+            currentDraft = restored
+            _uiState.update { it.copy(editorDraft = restored) }
+            val gen = ++generation
+            loadJob = viewModelScope.launch {
+                val calendars = withContext(Dispatchers.IO) { repository.queryCalendars() }
+                if (gen == generation) {
+                    _uiState.update { it.copy(calendars = calendars) }
+                }
+            }
+        }
+    }
+
+    fun onDraftChanged(draft: EventDraft) {
+        currentDraft = draft
+        savedStateHandle[KEY_DRAFT] = draft.encodeToString()
+    }
+
+    /** 放弃/离开编辑器时清掉恢复草稿，避免下次冷启冒出旧输入。 */
+    fun clearEditorDraft() {
+        currentDraft = null
+        savedStateHandle.remove<String>(KEY_DRAFT)
+    }
+
     fun loadDetail(eventId: Long) {
+        val gen = ++generation
+        loadJob?.cancel()
         _uiState.update { it.copy(loading = true, detail = null, error = null) }
-        viewModelScope.launch {
+        loadJob = viewModelScope.launch {
             val detail = withContext(Dispatchers.IO) { repository.queryEvent(eventId) }
+            if (gen != generation) return@launch
             _uiState.update {
                 it.copy(
                     loading = false,
@@ -60,70 +103,89 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 新建草稿：默认选中日下一整点开始、1 小时，日历选第一个可写的。 */
     fun prepareNewDraft(date: LocalDate) {
-        currentDraft = null
+        clearEditorDraft()
+        val gen = ++generation
+        loadJob?.cancel()
         _uiState.update { it.copy(loading = true, editorDraft = null, error = null) }
-        viewModelScope.launch {
+        loadJob = viewModelScope.launch {
             val calendars = withContext(Dispatchers.IO) { repository.queryCalendars() }
+            if (gen != generation) return@launch
             val now = LocalDateTime.now()
             val start = if (date == now.toLocalDate()) {
                 now.plusHours(1).withMinute(0).withSecond(0).withNano(0)
             } else {
                 LocalDateTime.of(date, LocalTime.of(9, 0))
             }
+            val draft = EventDraft(
+                calendarId = calendars.firstOrNull { cal -> cal.canCreate }?.id,
+                start = start,
+                end = start.plusHours(1),
+            )
+            currentDraft = draft
+            savedStateHandle[KEY_DRAFT] = draft.encodeToString()
             _uiState.update {
-                it.copy(
-                    loading = false,
-                    calendars = calendars,
-                    editorDraft = EventDraft(
-                        calendarId = calendars.firstOrNull { cal -> cal.canCreate }?.id,
-                        start = start,
-                        end = start.plusHours(1),
-                    ),
-                )
+                it.copy(loading = false, calendars = calendars, editorDraft = draft)
             }
         }
     }
 
     fun prepareEditDraft(eventId: Long) {
-        currentDraft = null
+        clearEditorDraft()
+        val gen = ++generation
+        loadJob?.cancel()
         _uiState.update { it.copy(loading = true, editorDraft = null, error = null) }
-        viewModelScope.launch {
+        loadJob = viewModelScope.launch {
             val (detail, calendars) = withContext(Dispatchers.IO) {
                 repository.queryEvent(eventId) to repository.queryCalendars()
+            }
+            if (gen != generation) return@launch
+            val draft = detail?.toDraft()
+            currentDraft = draft
+            if (draft != null) {
+                savedStateHandle[KEY_DRAFT] = draft.encodeToString()
             }
             _uiState.update {
                 it.copy(
                     loading = false,
                     calendars = calendars,
                     detail = detail,
-                    editorDraft = detail?.toDraft(),
+                    editorDraft = draft,
                     error = if (detail == null) "事件不存在或无权读取" else null,
                 )
             }
         }
     }
 
-    /** 保存；成功回调新/原事件 id，失败留在编辑器并报错。 */
+    /** 保存；成功回调新/原事件 id，失败留在编辑器并报错。保存中不接受第二次。 */
     fun save(draft: EventDraft, onSaved: (Long) -> Unit) {
         if (_uiState.value.saving) return
+        val gen = ++generation
+        loadJob?.cancel()
         _uiState.update { it.copy(saving = true, error = null) }
         viewModelScope.launch {
             val savedId = withContext(Dispatchers.IO) { repository.saveEvent(draft) }
+            if (gen != generation) return@launch
             _uiState.update {
                 it.copy(
                     saving = false,
                     error = if (savedId == null) "保存失败：日历不可写或权限不足" else null,
                 )
             }
-            if (savedId != null) onSaved(savedId)
+            if (savedId != null) {
+                clearEditorDraft()
+                onSaved(savedId)
+            }
         }
     }
 
     fun delete(eventId: Long, onDeleted: () -> Unit) {
         if (_uiState.value.saving) return
+        val gen = ++generation
+        loadJob?.cancel()
         _uiState.update { it.copy(saving = true, error = null) }
         viewModelScope.launch {
             val deleted = withContext(Dispatchers.IO) { repository.deleteEvent(eventId) }
+            if (gen != generation) return@launch
             _uiState.update {
                 it.copy(
                     saving = false,
@@ -135,4 +197,8 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearError() = _uiState.update { it.copy(error = null) }
+
+    private companion object {
+        const val KEY_DRAFT = "editorDraft"
+    }
 }

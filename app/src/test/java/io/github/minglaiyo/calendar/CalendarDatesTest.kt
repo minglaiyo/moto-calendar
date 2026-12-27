@@ -53,4 +53,21 @@ class CalendarDatesTest {
         assertEquals(1, CalendarDates.weekNumber(LocalDate.of(2026, 12, 27)))
         assertEquals(2, CalendarDates.weekNumber(LocalDate.of(2027, 1, 3)))
     }
+
+    @Test
+    fun yearMonthsAndSameDayClamp() {
+        val months = CalendarDates.yearMonths(2027)
+        assertEquals(12, months.size)
+        assertEquals(YearMonth.of(2027, 1), months.first())
+        assertEquals(YearMonth.of(2027, 12), months.last())
+        // 1 月 31 日平移到 2 月钳制到 28 日（2027 非闰年）。
+        assertEquals(
+            LocalDate.of(2027, 2, 28),
+            CalendarDates.sameDayInMonth(LocalDate.of(2027, 1, 31), YearMonth.of(2027, 2)),
+        )
+        assertEquals(
+            LocalDate.of(2027, 3, 15),
+            CalendarDates.sameDayInMonth(LocalDate.of(2027, 1, 15), YearMonth.of(2027, 3)),
+        )
+    }
 }

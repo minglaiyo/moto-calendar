@@ -20,6 +20,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** 主界面视图模式：月（默认）/ 周 / 年。 */
+enum class CalendarViewMode { MONTH, WEEK, YEAR }
+
 data class HomeUiState(
     val selectedDate: LocalDate = LocalDate.now(),
     val visibleMonth: YearMonth = YearMonth.now(),
@@ -28,6 +31,12 @@ data class HomeUiState(
     val writeGranted: Boolean = false,
     val eventsByDate: Map<LocalDate, List<CalendarEvent>> = emptyMap(),
     val loading: Boolean = false,
+    val viewMode: CalendarViewMode = CalendarViewMode.MONTH,
+    /** 年视图圆点：该年有事件的日期集合（进年视图时单独加载）。 */
+    val yearEventDates: Set<LocalDate> = emptySet(),
+    val searchQuery: String = "",
+    val searchResults: List<CalendarEvent> = emptyList(),
+    val searching: Boolean = false,
 ) {
     val today: LocalDate get() = LocalDate.now()
 }
@@ -51,6 +60,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     val baseMonth: YearMonth = YearMonth.now()
 
     private var refreshJob: Job? = null
+    private var yearJob: Job? = null
+    private var searchJob: Job? = null
 
     private val _uiState = MutableStateFlow(
         HomeUiState(
@@ -75,7 +86,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(permissionGranted = readGranted, writeGranted = writeGranted)
         }
-        if (readGranted) refresh()
+        if (readGranted) {
+            refresh()
+            if (_uiState.value.viewMode == CalendarViewMode.YEAR) loadYearEventDates()
+            val query = _uiState.value.searchQuery
+            if (query.isNotBlank()) search(query)
+        }
     }
 
     fun selectDate(date: LocalDate) {
@@ -99,9 +115,87 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(collapsed = !it.collapsed) }
     }
 
-    fun goToday() = selectDate(LocalDate.now())
+    fun goToday() {
+        selectDate(LocalDate.now())
+        if (_uiState.value.viewMode == CalendarViewMode.YEAR) loadYearEventDates()
+    }
 
     fun shiftWeek(weeks: Long) = selectDate(_uiState.value.selectedDate.plusWeeks(weeks))
+
+    fun setViewMode(mode: CalendarViewMode) {
+        if (_uiState.value.viewMode == mode) return
+        _uiState.update { it.copy(viewMode = mode) }
+        if (mode == CalendarViewMode.YEAR) loadYearEventDates()
+        if (mode == CalendarViewMode.WEEK) refresh()
+    }
+
+    /** 年视图点某天：选中并切回月视图。 */
+    fun selectDateAndShowMonth(date: LocalDate) {
+        _uiState.update { it.copy(viewMode = CalendarViewMode.MONTH) }
+        selectDate(date)
+    }
+
+    /** 年视图点月份标题：跳到该月（选中日平移同日）并切回月视图。 */
+    fun openMonth(month: YearMonth) {
+        val date = CalendarDates.sameDayInMonth(_uiState.value.selectedDate, month)
+        _uiState.update { it.copy(viewMode = CalendarViewMode.MONTH) }
+        selectDate(date)
+    }
+
+    fun shiftYear(years: Long) {
+        val date = _uiState.value.selectedDate.plusYears(years)
+        _uiState.update {
+            it.copy(selectedDate = date, visibleMonth = YearMonth.from(date))
+        }
+        refresh()
+        loadYearEventDates()
+    }
+
+    /** 加载选中日所在年份的事件日期集合（年视图圆点）。 */
+    fun loadYearEventDates() {
+        val state = _uiState.value
+        if (!state.permissionGranted) return
+        val year = state.selectedDate.year
+        yearJob?.cancel()
+        yearJob = viewModelScope.launch {
+            val events = withContext(Dispatchers.IO) {
+                repository.queryEvents(LocalDate.of(year, 1, 1), LocalDate.of(year, 12, 31))
+            }
+            // 加载期间用户已切年，旧结果不覆盖。
+            if (_uiState.value.selectedDate.year != year) return@launch
+            val dates = mutableSetOf<LocalDate>()
+            for (event in events) {
+                for (date in event.dates()) {
+                    if (date.year == year) dates += date
+                }
+            }
+            _uiState.update { it.copy(yearEventDates = dates) }
+        }
+    }
+
+    /** 事件搜索（标题/地点/备注）；空查询清空结果。快速输入时取消上一轮。 */
+    fun search(query: String) {
+        val trimmed = query.trim()
+        searchJob?.cancel()
+        if (trimmed.isEmpty()) {
+            _uiState.update {
+                it.copy(searchQuery = "", searchResults = emptyList(), searching = false)
+            }
+            return
+        }
+        _uiState.update { it.copy(searchQuery = trimmed, searching = true) }
+        if (!_uiState.value.permissionGranted) {
+            _uiState.update { it.copy(searching = false) }
+            return
+        }
+        searchJob = viewModelScope.launch {
+            val results = withContext(Dispatchers.IO) {
+                repository.searchEvents(trimmed)
+            }
+            if (_uiState.value.searchQuery != trimmed) return@launch
+            _uiState.update { it.copy(searchResults = results, searching = false) }
+        }
+    }
 
     /**
      * 加载窗口：可见月前后各一月的月格范围，与议程往后 45 天取并集，
@@ -146,5 +240,6 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         }
+        if (state.viewMode == CalendarViewMode.YEAR) loadYearEventDates()
     }
 }

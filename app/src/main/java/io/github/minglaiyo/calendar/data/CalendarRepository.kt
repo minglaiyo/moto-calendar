@@ -11,6 +11,7 @@ import android.os.RemoteException
 import android.provider.CalendarContract
 import androidx.core.content.ContextCompat
 import io.github.minglaiyo.calendar.domain.EventDraft
+import io.github.minglaiyo.calendar.domain.SearchQuery
 import io.github.minglaiyo.calendar.domain.EventReminder
 import io.github.minglaiyo.calendar.domain.RepeatState
 import io.github.minglaiyo.calendar.domain.durationString
@@ -30,6 +31,8 @@ data class CalendarEvent(
     val endMillis: Long,
     val allDay: Boolean,
     val location: String?,
+    /** 备注（搜索用；列表查询一并带回，个别 ROM 不返回该列时为 null）。 */
+    val description: String? = null,
     /** 事件颜色（ARGB），系统未给时为 null，UI 用主题色兜底。 */
     val color: Int?,
 ) {
@@ -158,6 +161,7 @@ class CalendarRepository(private val context: Context) {
             CalendarContract.Instances.ALL_DAY,
             CalendarContract.Instances.EVENT_LOCATION,
             CalendarContract.Instances.EVENT_COLOR,
+            CalendarContract.Instances.DESCRIPTION,
         )
 
         val events = mutableListOf<CalendarEvent>()
@@ -180,6 +184,8 @@ class CalendarRepository(private val context: Context) {
                     cursor.getColumnIndex(CalendarContract.Instances.EVENT_LOCATION)
                 val colorIndex =
                     cursor.getColumnIndex(CalendarContract.Instances.EVENT_COLOR)
+                val descriptionIndex =
+                    cursor.getColumnIndex(CalendarContract.Instances.DESCRIPTION)
                 while (cursor.moveToNext()) {
                     events += CalendarEvent(
                         eventId = cursor.getLong(idIndex),
@@ -195,6 +201,11 @@ class CalendarRepository(private val context: Context) {
                         },
                         // 未设事件颜色时不少 Provider 回 0 而不是 NULL，
                         // 0 是全透明色，直接用会让圆点/色条隐形。
+                        description = if (descriptionIndex >= 0) {
+                            cursor.getString(descriptionIndex)?.takeIf { it.isNotBlank() }
+                        } else {
+                            null
+                        },
                         color = if (colorIndex >= 0 && !cursor.isNull(colorIndex)) {
                             cursor.getInt(colorIndex).takeIf { it != 0 }
                         } else {
@@ -210,6 +221,31 @@ class CalendarRepository(private val context: Context) {
             return emptyList()
         }
         return events
+    }
+
+    /**
+     * 事件搜索：近一年到未来两年窗口内按标题/地点/备注匹配
+     * （多词 AND，见 [SearchQuery]）。重复事件按实例展开，
+     * 同一系列只保留离今天最近的一次，避免结果被重复刷屏。
+     * 排序：今后事件按时间升序在前，过去事件按时间降序在后，上限 200 条。
+     */
+    fun searchEvents(query: String, today: LocalDate = LocalDate.now()): List<CalendarEvent> {
+        if (query.isBlank()) return emptyList()
+        val matched = queryEvents(today.minusDays(366), today.plusDays(731))
+            .filter { event ->
+                SearchQuery.matches(event.title, event.location, event.description, query)
+            }
+        val todayStart = today.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val nearestBySeries = matched
+            .groupBy { it.eventId }
+            .values
+            .map { instances ->
+                instances.minByOrNull { kotlin.math.abs(it.beginMillis - todayStart) }
+                    ?: instances.first()
+            }
+        val (upcoming, past) = nearestBySeries.partition { it.beginMillis >= todayStart }
+        return (upcoming.sortedBy { it.beginMillis } +
+            past.sortedByDescending { it.beginMillis }).take(200)
     }
 
     /** 全部日历，主日历/可见/同步的排前面（编辑器默认选第一个可写的）。 */

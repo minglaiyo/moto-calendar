@@ -1,39 +1,34 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Adaptive icon 前景层（自绘）：日历页全部落在中央 66dp 安全区内，
-     圆形/圆角方形/水滴等遮罩下不被裁。 -->
+<!-- Adaptive icon 前景层（自绘，Pixel 风）：白底上蓝框日历页 + 蓝页眉 + 蓝色日期数字，
+     全部落在中央 66dp 安全区内，圆形/圆角方形等遮罩下不被裁。 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- 页身投影 -->
+    <!-- 日历页蓝框 -->
     <path
-        android:fillColor="#1A2E3A1A"
-        android:pathData="M38,39h32a6,6 0 0 1 6,6v31a6,6 0 0 1 -6,6h-32a6,6 0 0 1 -6,-6v-31a6,6 0 0 1 6,-6z" />
-    <!-- 白色日历页 -->
+        android:fillColor="#00000000"
+        android:strokeColor="#4285F4"
+        android:strokeWidth="5"
+        android:pathData="M39,30h30a8,8 0 0 1 8,8v32a8,8 0 0 1 -8,8h-30a8,8 0 0 1 -8,-8v-32a8,8 0 0 1 8,-8z" />
+    <!-- 蓝页眉 -->
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M38,36h32a6,6 0 0 1 6,6v31a6,6 0 0 1 -6,6h-32a6,6 0 0 1 -6,-6v-31a6,6 0 0 1 6,-6z" />
-    <!-- 绿色页眉 -->
+        android:fillColor="#4285F4"
+        android:pathData="M39,30h30a8,8 0 0 1 8,8v7h-46v-7a8,8 0 0 1 8,-8z" />
+    <!-- 日期数字 27（笔画自绘） -->
     <path
-        android:fillColor="#5E8F2E"
-        android:pathData="M38,36h32a6,6 0 0 1 6,6v6h-44v-6a6,6 0 0 1 6,-6z" />
-    <!-- 装订环 -->
+        android:fillColor="#00000000"
+        android:strokeColor="#4285F4"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M41,58c0,-4 8,-4 8,0c0,4 -8,6 -8,11h9" />
     <path
-        android:fillColor="#3E6218"
-        android:pathData="M40,30h4a2,2 0 0 1 2,2v10a2,2 0 0 1 -2,2h-4a2,2 0 0 1 -2,-2v-10a2,2 0 0 1 2,-2z" />
-    <path
-        android:fillColor="#3E6218"
-        android:pathData="M64,30h4a2,2 0 0 1 2,2v10a2,2 0 0 1 -2,2h-4a2,2 0 0 1 -2,-2v-10a2,2 0 0 1 2,-2z" />
-    <!-- 日期点阵，右下红点为今天 -->
-    <path
-        android:fillColor="#B7C4A8"
-        android:pathData="M38,54h6a2,2 0 0 1 2,2v4a2,2 0 0 1 -2,2h-6a2,2 0 0 1 -2,-2v-4a2,2 0 0 1 2,-2z
-            M51,54h6a2,2 0 0 1 2,2v4a2,2 0 0 1 -2,2h-6a2,2 0 0 1 -2,-2v-4a2,2 0 0 1 2,-2z
-            M64,54h6a2,2 0 0 1 2,2v4a2,2 0 0 1 -2,2h-6a2,2 0 0 1 -2,-2v-4a2,2 0 0 1 2,-2z
-            M38,66h6a2,2 0 0 1 2,2v4a2,2 0 0 1 -2,2h-6a2,2 0 0 1 -2,-2v-4a2,2 0 0 1 2,-2z
-            M51,66h6a2,2 0 0 1 2,2v4a2,2 0 0 1 -2,2h-6a2,2 0 0 1 -2,-2v-4a2,2 0 0 1 2,-2z" />
-    <path
-        android:fillColor="#C62828"
-        android:pathData="M64,66h6a2,2 0 0 1 2,2v4a2,2 0 0 1 -2,2h-6a2,2 0 0 1 -2,-2v-4a2,2 0 0 1 2,-2z" />
+        android:fillColor="#00000000"
+        android:strokeColor="#4285F4"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M58,54h10l-6,15" />
 </vector>

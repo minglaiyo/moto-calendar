@@ -60,4 +60,12 @@ object CalendarDates {
 
     fun isWeekend(date: LocalDate): Boolean =
         date.dayOfWeek == DayOfWeek.SATURDAY || date.dayOfWeek == DayOfWeek.SUNDAY
+
+    /** 年视图的 12 个月（1 月到 12 月）。 */
+    fun yearMonths(year: Int): List<YearMonth> =
+        (1..12).map { month -> YearMonth.of(year, month) }
+
+    /** 把 [date] 平移到 [month] 的同日，月末钳制（如 1 月 31 日 → 2 月 28 日）。 */
+    fun sameDayInMonth(date: LocalDate, month: YearMonth): LocalDate =
+        month.atDay(minOf(date.dayOfMonth, month.lengthOfMonth()))
 }

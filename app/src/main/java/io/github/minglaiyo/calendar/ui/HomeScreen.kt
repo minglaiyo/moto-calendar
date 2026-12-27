@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -97,6 +98,8 @@ fun HomeScreen(
 
     // 页面导航：home / detail / editor（eventId<0 表示新建）。
     var screen by rememberSaveable { mutableStateOf("home") }
+    // 详情返回去向：home / search（从搜索点进详情，返回回搜索结果）。
+    var detailReturnTo by rememberSaveable { mutableStateOf("home") }
     var detailEventId by rememberSaveable { mutableStateOf(-1L) }
     var detailBeginMillis by rememberSaveable { mutableStateOf(0L) }
     var detailEndMillis by rememberSaveable { mutableStateOf(0L) }
@@ -164,12 +167,16 @@ fun HomeScreen(
                 instanceBeginMillis = detailBeginMillis,
                 instanceEndMillis = detailEndMillis,
                 viewModel = eventViewModel,
-                onBack = { screen = "home" },
+                onBack = { screen = detailReturnTo },
                 onEdit = { openEditorExisting(it) },
                 onDeleted = {
-                    screen = "home"
+                    screen = detailReturnTo
                     viewModel.refresh()
-                    scope.launch { snackbarHostState.showSnackbar("已删除") }
+                    if (detailReturnTo == "search") {
+                        viewModel.search(state.searchQuery)
+                    } else {
+                        scope.launch { snackbarHostState.showSnackbar("已删除") }
+                    }
                 },
                 onRequestWrite = { requestWrite(it) },
                 writeGranted = state.writeGranted,
@@ -208,6 +215,22 @@ fun HomeScreen(
             )
             return
         }
+        "search" -> {
+            SearchScreen(
+                state = state,
+                onBack = { screen = "home" },
+                onSearch = viewModel::search,
+                onRequestPermission = { requestPermissions() },
+                onEventClick = { event ->
+                    detailEventId = event.eventId
+                    detailBeginMillis = event.beginMillis
+                    detailEndMillis = event.endMillis
+                    detailReturnTo = "search"
+                    screen = "detail"
+                },
+            )
+            return
+        }
     }
 
     val baseMonth = viewModel.baseMonth
@@ -226,8 +249,10 @@ fun HomeScreen(
     }
     // 选中日跳月（回今天/议程点选）时把 pager 带过去。
     // 折叠时 pager 不在组合里，先不滚，展开时本 effect 因 collapsed 变化重跑再对齐。
-    LaunchedEffect(state.visibleMonth, state.collapsed) {
-        if (state.collapsed) return@LaunchedEffect
+    LaunchedEffect(state.visibleMonth, state.collapsed, state.viewMode) {
+        if (state.collapsed || state.viewMode != CalendarViewMode.MONTH) {
+            return@LaunchedEffect
+        }
         val target = PAGER_INITIAL +
             (state.visibleMonth.year - baseMonth.year) * 12 +
             (state.visibleMonth.monthValue - baseMonth.monthValue)
@@ -265,7 +290,35 @@ fun HomeScreen(
                 state = state,
                 onToday = viewModel::goToday,
                 onToggleCollapsed = viewModel::toggleCollapsed,
+                onSearch = { screen = "search" },
+                onSetViewMode = viewModel::setViewMode,
             )
+            if (state.viewMode == CalendarViewMode.WEEK) {
+                WeekView(
+                    state = state,
+                    onSelect = viewModel::selectDate,
+                    onShiftWeek = viewModel::shiftWeek,
+                    onEventClick = { event ->
+                        detailEventId = event.eventId
+                        detailBeginMillis = event.beginMillis
+                        detailEndMillis = event.endMillis
+                        detailReturnTo = "home"
+                        screen = "detail"
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                return@Column
+            }
+            if (state.viewMode == CalendarViewMode.YEAR) {
+                YearView(
+                    state = state,
+                    onSelectDay = viewModel::selectDateAndShowMonth,
+                    onOpenMonth = viewModel::openMonth,
+                    onShiftYear = viewModel::shiftYear,
+                    modifier = Modifier.weight(1f),
+                )
+                return@Column
+            }
             WeekdayHeader()
             AnimatedVisibility(visible = !state.collapsed) {
                 HorizontalPager(
@@ -298,6 +351,7 @@ fun HomeScreen(
                     detailEventId = event.eventId
                     detailBeginMillis = event.beginMillis
                     detailEndMillis = event.endMillis
+                    detailReturnTo = "home"
                     screen = "detail"
                 },
                 modifier = Modifier.weight(1f),
@@ -311,6 +365,8 @@ private fun TopBar(
     state: HomeUiState,
     onToday: () -> Unit,
     onToggleCollapsed: () -> Unit,
+    onSearch: () -> Unit,
+    onSetViewMode: (CalendarViewMode) -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Row(
@@ -320,13 +376,20 @@ private fun TopBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = "${state.visibleMonth.year}年${state.visibleMonth.monthValue}月",
+            text = if (state.viewMode == CalendarViewMode.YEAR) {
+                "${state.selectedDate.year}年"
+            } else {
+                "${state.visibleMonth.year}年${state.visibleMonth.monthValue}月"
+            },
             fontSize = 34.sp,
             lineHeight = 38.sp,
             fontWeight = FontWeight.ExtraBold,
             color = MaterialTheme.colorScheme.onSurface,
         )
         Spacer(Modifier.weight(1f))
+        IconButton(onClick = onSearch) {
+            Icon(Icons.Filled.Search, contentDescription = "搜索事件")
+        }
         Box {
             IconButton(onClick = { menuOpen = true }) {
                 Icon(Icons.Filled.MoreVert, contentDescription = "更多")
@@ -343,13 +406,30 @@ private fun TopBar(
                         onToday()
                     },
                 )
-                DropdownMenuItem(
-                    text = { Text(if (state.collapsed) "展开月视图" else "折叠为周条") },
-                    onClick = {
-                        menuOpen = false
-                        onToggleCollapsed()
-                    },
-                )
+                for ((mode, label) in listOf(
+                    CalendarViewMode.MONTH to "月视图",
+                    CalendarViewMode.WEEK to "周视图",
+                    CalendarViewMode.YEAR to "年视图",
+                )) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(if (state.viewMode == mode) "✓ $label" else label)
+                        },
+                        onClick = {
+                            menuOpen = false
+                            onSetViewMode(mode)
+                        },
+                    )
+                }
+                if (state.viewMode == CalendarViewMode.MONTH) {
+                    DropdownMenuItem(
+                        text = { Text(if (state.collapsed) "展开月视图" else "折叠为周条") },
+                        onClick = {
+                            menuOpen = false
+                            onToggleCollapsed()
+                        },
+                    )
+                }
             }
         }
     }
@@ -653,7 +733,7 @@ private fun Agenda(
 }
 
 @Composable
-private fun EventCard(event: CalendarEvent, onClick: () -> Unit) {
+internal fun EventCard(event: CalendarEvent, onClick: () -> Unit) {
     Card(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),

@@ -1,23 +1,39 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 自绘日历页图标：白页 + 顶部装订环 + 日期点，不搬原包资产。 -->
+<!-- Adaptive icon 前景层（自绘）：日历页全部落在中央 66dp 安全区内，
+     圆形/圆角方形/水滴等遮罩下不被裁。 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- 页身投影 -->
+    <path
+        android:fillColor="#1A2E3A1A"
+        android:pathData="M38,39h32a6,6 0 0 1 6,6v31a6,6 0 0 1 -6,6h-32a6,6 0 0 1 -6,-6v-31a6,6 0 0 1 6,-6z" />
+    <!-- 白色日历页 -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M28,32 h52 a6,6 0 0 1 6,6 v40 a6,6 0 0 1 -6,6 h-52 a6,6 0 0 1 -6,-6 v-40 a6,6 0 0 1 6,-6 z" />
+        android:pathData="M38,36h32a6,6 0 0 1 6,6v31a6,6 0 0 1 -6,6h-32a6,6 0 0 1 -6,-6v-31a6,6 0 0 1 6,-6z" />
+    <!-- 绿色页眉 -->
     <path
-        android:fillColor="#4E7A1F"
-        android:pathData="M22,38 a6,6 0 0 1 6,-6 h52 a6,6 0 0 1 6,6 v8 h-64 z" />
+        android:fillColor="#5E8F2E"
+        android:pathData="M38,36h32a6,6 0 0 1 6,6v6h-44v-6a6,6 0 0 1 6,-6z" />
+    <!-- 装订环 -->
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M34,26 h5 v12 h-5 z M69,26 h5 v12 h-5 z" />
+        android:fillColor="#3E6218"
+        android:pathData="M40,30h4a2,2 0 0 1 2,2v10a2,2 0 0 1 -2,2h-4a2,2 0 0 1 -2,-2v-10a2,2 0 0 1 2,-2z" />
     <path
-        android:fillColor="#9EC73D"
-        android:pathData="M32,56 h10 v8 h-10 z M49,56 h10 v8 h-10 z M66,56 h10 v8 h-10 z M32,69 h10 v8 h-10 z M49,69 h10 v8 h-10 z" />
+        android:fillColor="#3E6218"
+        android:pathData="M64,30h4a2,2 0 0 1 2,2v10a2,2 0 0 1 -2,2h-4a2,2 0 0 1 -2,-2v-10a2,2 0 0 1 2,-2z" />
+    <!-- 日期点阵，右下红点为今天 -->
+    <path
+        android:fillColor="#B7C4A8"
+        android:pathData="M38,54h6a2,2 0 0 1 2,2v4a2,2 0 0 1 -2,2h-6a2,2 0 0 1 -2,-2v-4a2,2 0 0 1 2,-2z
+            M51,54h6a2,2 0 0 1 2,2v4a2,2 0 0 1 -2,2h-6a2,2 0 0 1 -2,-2v-4a2,2 0 0 1 2,-2z
+            M64,54h6a2,2 0 0 1 2,2v4a2,2 0 0 1 -2,2h-6a2,2 0 0 1 -2,-2v-4a2,2 0 0 1 2,-2z
+            M38,66h6a2,2 0 0 1 2,2v4a2,2 0 0 1 -2,2h-6a2,2 0 0 1 -2,-2v-4a2,2 0 0 1 2,-2z
+            M51,66h6a2,2 0 0 1 2,2v4a2,2 0 0 1 -2,2h-6a2,2 0 0 1 -2,-2v-4a2,2 0 0 1 2,-2z" />
     <path
         android:fillColor="#C62828"
-        android:pathData="M66,69 h10 v8 h-10 z" />
+        android:pathData="M64,66h6a2,2 0 0 1 2,2v4a2,2 0 0 1 -2,2h-6a2,2 0 0 1 -2,-2v-4a2,2 0 0 1 2,-2z" />
 </vector>

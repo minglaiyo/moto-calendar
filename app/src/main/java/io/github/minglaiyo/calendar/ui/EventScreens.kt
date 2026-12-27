@@ -658,10 +658,11 @@ fun EventEditorScreen(
                             dialog = EditorDialog.END_TIME
                         }
                     }
-                    if (!draft.allDay && draft.timeZoneId != null &&
-                        draft.timeZoneId != ZoneId.systemDefault().id
+                    val draftTimeZoneId = draft.timeZoneId
+                    if (!draft.allDay && draftTimeZoneId != null &&
+                        draftTimeZoneId != ZoneId.systemDefault().id
                     ) {
-                        InfoRow("时区", draft.timeZoneId)
+                        InfoRow("时区", draftTimeZoneId)
                     }
                     if (validationError != null && draft.calendarId != null) {
                         Text(

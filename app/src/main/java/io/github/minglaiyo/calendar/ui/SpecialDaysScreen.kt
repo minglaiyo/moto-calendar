@@ -62,6 +62,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.minglaiyo.calendar.data.SpecialDayRepository
 import io.github.minglaiyo.calendar.data.SettingsStore
 import io.github.minglaiyo.calendar.domain.SpecialBasis
@@ -365,7 +366,7 @@ private fun SpecialDayEditor(
         )
     }
     var rememberYear by remember { mutableStateOf(initial?.year != null) }
-    val defaultSettings = SettingsStore.state.value
+    val defaultSettings by SettingsStore.state.collectAsStateWithLifecycle()
     var remindDaysBefore by remember {
         mutableStateOf(initial?.remindDaysBefore ?: defaultSettings.specialRemindDaysBefore)
     }

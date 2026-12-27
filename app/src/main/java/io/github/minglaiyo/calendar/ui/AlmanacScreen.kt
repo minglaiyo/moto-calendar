@@ -335,7 +335,7 @@ private fun AlmanacPage(
                     day.nextSolarTerm != null -> {
                         val (name, termDate) = day.nextSolarTerm
                         val days = ChronoUnit.DAYS.between(date, termDate)
-                        "距$name还有 $days 天（${termDate.monthValue}月${termDate.dayOfMonth}日）"
+                        "距${name}还有 $days 天（${termDate.monthValue}月${termDate.dayOfMonth}日）"
                     }
                     else -> "—"
                 },

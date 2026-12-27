@@ -5,8 +5,10 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,10 +19,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -28,13 +32,20 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -55,9 +66,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -78,8 +92,15 @@ import java.time.ZoneOffset
 import java.time.temporal.ChronoUnit
 
 /**
- * 生日/纪念日/倒计时（阶段 3）：本地存储 + 通知提醒，
- * 列表按最近一次发生排序，点进编辑；保存/删除后重排闹钟并回调首页刷新标记。
+ * 生日/纪念日/倒计时（对齐原版 ReminderListActivity 布局与弹窗逻辑）：
+ * - 列表页 reminder_list_fragment：顶部大数字头（最近一条还有几天）+
+ *   ExpandableListView 分组（生日/纪念日/倒计时，可折叠）+ 空状态图+文案；
+ *   长按条目弹操作底页（编辑/删除），删除走居中确认（底页只做选择类）。
+ * - 编辑页 birthday_edit_layout / editcountdown_fragment：顶部大标题输入、
+ *   类型页签（选中下划线）、逐行「标签 + 值 + ›」点开选择底页；
+ *   生日不许选未来日期（原版文案），有未保存修改返回先确认放弃。
+ * 本地存储 + 通知提醒；保存/删除后重排闹钟并回调首页刷新标记。
+ * 除联想账号/广告外不缺项；颜色走 MD 动态取色，全圆角、无直角。
  */
 @Composable
 fun SpecialDaysScreen(
@@ -92,6 +113,8 @@ fun SpecialDaysScreen(
     // null=列表；id=0 新建；id>0 编辑该条。
     var editingId by remember { mutableStateOf<Long?>(null) }
     var editorSession by remember { mutableStateOf(0) }
+    var newKind by remember { mutableStateOf(SpecialKind.BIRTHDAY) }
+    var showNewKindSheet by remember { mutableStateOf(false) }
 
     // 通知权限：保存时申请（拒绝也能存，只是收不到通知）。
     val notificationLauncher = rememberLauncherForActivityResult(
@@ -105,10 +128,10 @@ fun SpecialDaysScreen(
 
     val editing = editingId
     if (editing != null) {
-        BackHandler { editingId = null }
         key(editorSession) {
             SpecialDayEditor(
                 initial = days.firstOrNull { it.id == editing },
+                initialKind = newKind,
                 onBack = { editingId = null },
                 onSave = { draft ->
                     val stored = repository.upsert(draft)
@@ -139,14 +162,16 @@ fun SpecialDaysScreen(
             }.thenBy { it.name },
         )
     }
+    // 长按操作底页的目标条目；删除确认目标（居中弹窗）。
+    var actionDay by remember { mutableStateOf<SpecialDay?>(null) }
+    var deleteDay by remember { mutableStateOf<SpecialDay?>(null) }
+    var collapsedKinds by remember { mutableStateOf<Set<SpecialKind>>(emptySet()) }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         floatingActionButton = {
             FloatingActionButton(
-                onClick = {
-                    editorSession++
-                    editingId = 0L
-                },
+                onClick = { showNewKindSheet = true },
                 containerColor = CalendarColors.fab,
                 contentColor = CalendarColors.onFab,
                 shape = RoundedCornerShape(20.dp),
@@ -162,53 +187,292 @@ fun SpecialDaysScreen(
         ) {
             SpecialTopBar(title = "生日 · 纪念 · 倒计时", onBack = onBack)
             if (sorted.isEmpty()) {
-                Card(
+                // 原版空状态：居中图 + 文案（reminder_list_fragment 空视图）。
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 8.dp),
-                    shape = RoundedCornerShape(28.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                    ),
+                        .fillMaxSize()
+                        .padding(horizontal = 40.dp, vertical = 48.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Column(modifier = Modifier.padding(20.dp)) {
-                        Text(
-                            "还没有生日、纪念日或倒计时",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            "点右下角添加，支持公历、农历与双提醒，到时通知你。",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 8.dp),
+                    Box(
+                        modifier = Modifier
+                            .size(96.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Filled.Notifications,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(44.dp),
                         )
                     }
+                    Text(
+                        "还没有生日、纪念日或倒计时",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 20.dp),
+                    )
+                    Text(
+                        "点右下角添加，支持公历、农历与双提醒，到时通知你。",
+                        fontSize = 14.sp,
+                        lineHeight = 21.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
                 }
             } else {
                 LazyColumn(
                     contentPadding = PaddingValues(
                         start = 20.dp,
                         end = 20.dp,
-                        top = 8.dp,
+                        top = 4.dp,
                         bottom = 96.dp,
                     ),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    items(sorted, key = { it.id }) { day ->
-                        SpecialDayCard(
-                            day = day,
-                            today = today,
-                            onClick = {
-                                editorSession++
-                                editingId = day.id
-                            },
-                        )
+                    // 大数字头：最近一条还有几天（reminder_list_fragment 头部）。
+                    item { NearestHeader(sorted.first(), today) }
+                    // 分组列表（ExpandableListView）：组头可折叠，组内按最近排序。
+                    for (kind in SpecialKind.entries) {
+                        val group = sorted.filter { it.kind == kind }
+                        if (group.isEmpty()) continue
+                        val collapsed = kind in collapsedKinds
+                        item(key = "group-$kind") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable(role = Role.Button) {
+                                        collapsedKinds = if (collapsed) {
+                                            collapsedKinds - kind
+                                        } else {
+                                            collapsedKinds + kind
+                                        }
+                                    }
+                                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "${SpecialDays.kindLabel(kind)} · ${group.size}",
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Icon(
+                                    if (collapsed) {
+                                        Icons.Filled.KeyboardArrowDown
+                                    } else {
+                                        Icons.Filled.KeyboardArrowUp
+                                    },
+                                    contentDescription = if (collapsed) "展开" else "折叠",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        if (!collapsed) {
+                            items(group, key = { it.id }) { day ->
+                                SpecialDayCard(
+                                    day = day,
+                                    today = today,
+                                    onClick = {
+                                        editorSession++
+                                        editingId = day.id
+                                    },
+                                    onLongClick = { actionDay = day },
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
     }
+
+    if (showNewKindSheet) {
+        // 原版新建先选类型，再进对应编辑页（生日/纪念日/倒计时各一页）。
+        CalendarBottomSheet(title = "新建", onDismiss = { showNewKindSheet = false }) {
+            for (kind in SpecialKind.entries) {
+                SheetOptionRow(
+                    icon = kindIcon(kind),
+                    label = SpecialDays.kindLabel(kind),
+                    detail = when (kind) {
+                        SpecialKind.BIRTHDAY -> "公历 / 农历 / 双提醒，显示年龄"
+                        SpecialKind.ANNIVERSARY -> "每年重复，显示周年数"
+                        SpecialKind.COUNTDOWN -> "到目标日还剩几天"
+                    },
+                ) {
+                    showNewKindSheet = false
+                    newKind = kind
+                    editorSession++
+                    editingId = 0L
+                }
+            }
+        }
+    }
+
+    actionDay?.let { day ->
+        CalendarBottomSheet(title = day.name, onDismiss = { actionDay = null }) {
+            SheetOptionRow(Icons.Filled.Edit, "编辑", specialDateLabel(day)) {
+                actionDay = null
+                editorSession++
+                editingId = day.id
+            }
+            SheetOptionRow(Icons.Filled.Delete, "删除", "月视图标记与提醒一并取消") {
+                actionDay = null
+                deleteDay = day
+            }
+        }
+    }
+
+    deleteDay?.let { day ->
+        AlertDialog(
+            onDismissRequest = { deleteDay = null },
+            shape = RoundedCornerShape(28.dp),
+            title = { Text("删除「${day.name}」？") },
+            text = { Text("删除后月视图标记与提醒一并取消。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        deleteDay = null
+                        days = repository.delete(day.id)
+                        SpecialDayReminder.cancel(context, day.id)
+                        onChanged()
+                    },
+                ) { Text("删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteDay = null }) { Text("取消") }
+            },
+        )
+    }
+}
+
+/** 顶部大数字头：最近一条的名称 + 大号剩余天数 + 日期（原版头部排法）。 */
+@Composable
+private fun NearestHeader(day: SpecialDay, today: LocalDate) {
+    val next = SpecialDays.nextOccurrence(day, today, LunarCalendar::lunarToSolar)
+    val left = when {
+        day.isCountdown -> SpecialDays.countdownDaysLeft(day, today)
+        next != null -> ChronoUnit.DAYS.between(today, next.date)
+        else -> null
+    }
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(28.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.primaryContainer,
+        ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                when {
+                    left == null -> day.name
+                    left == 0L -> "今天 · ${day.name}"
+                    left > 0 -> "距离${day.name}还有"
+                    else -> "${day.name}已过"
+                },
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (left != null && left != 0L) {
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    modifier = Modifier.padding(top = 2.dp),
+                ) {
+                    Text(
+                        "${kotlin.math.abs(left)}",
+                        fontSize = 60.sp,
+                        lineHeight = 60.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                    Text(
+                        "天",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(start = 6.dp, bottom = 8.dp),
+                    )
+                }
+            }
+            Text(
+                listOf(
+                    SpecialDays.kindLabel(day.kind),
+                    specialDateLabel(day),
+                    next?.let { SpecialDays.yearsLabel(it) } ?: "",
+                ).filter { it.isNotBlank() }.joinToString(" · "),
+                fontSize = 14.sp,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SheetOptionRow(
+    icon: ImageVector,
+    label: String,
+    detail: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+        )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = 16.dp),
+        ) {
+            Text(
+                label,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                detail,
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+        Icon(
+            Icons.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+private fun kindIcon(kind: SpecialKind): ImageVector = when (kind) {
+    SpecialKind.BIRTHDAY -> Icons.Filled.Person
+    SpecialKind.ANNIVERSARY -> Icons.Filled.Favorite
+    SpecialKind.COUNTDOWN -> Icons.Filled.Notifications
 }
 
 @Composable
@@ -237,62 +501,114 @@ private fun SpecialTopBar(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SpecialDayCard(day: SpecialDay, today: LocalDate, onClick: () -> Unit) {
+private fun SpecialDayCard(
+    day: SpecialDay,
+    today: LocalDate,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    val (avatarContainer, avatarContent) = when (day.kind) {
+        SpecialKind.BIRTHDAY ->
+            MaterialTheme.colorScheme.primaryContainer to
+                MaterialTheme.colorScheme.onPrimaryContainer
+        SpecialKind.ANNIVERSARY ->
+            MaterialTheme.colorScheme.secondaryContainer to
+                MaterialTheme.colorScheme.onSecondaryContainer
+        SpecialKind.COUNTDOWN ->
+            MaterialTheme.colorScheme.tertiaryContainer to
+                MaterialTheme.colorScheme.onTertiaryContainer
+    }
     Card(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(28.dp))
+            .combinedClickable(
+                role = Role.Button,
+                onClick = onClick,
+                onLongClick = onLongClick,
+            ),
         shape = RoundedCornerShape(28.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface,
         ),
     ) {
-        Column(modifier = Modifier.padding(horizontal = 24.dp, vertical = 20.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(avatarContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    kindIcon(day.kind),
+                    contentDescription = SpecialDays.kindLabel(day.kind),
+                    tint = avatarContent,
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 14.dp),
+            ) {
                 Text(
                     day.name,
-                    fontSize = 18.sp,
+                    fontSize = 17.sp,
                     lineHeight = 22.sp,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
                 )
+                val next = SpecialDays.nextOccurrence(day, today, LunarCalendar::lunarToSolar)
+                val years = next?.let { SpecialDays.yearsLabel(it) } ?: ""
+                Text(
+                    listOf(
+                        specialDateLabel(day),
+                        if (day.isCountdown) {
+                            ""
+                        } else {
+                            SpecialDays.basisLabel(day.basis)
+                        },
+                        years,
+                    ).filter { it.isNotBlank() }.joinToString(" · "),
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 3.dp),
+                )
+                if (next != null && !day.isCountdown) {
+                    Text(
+                        "下次 ${next.date.year}年${next.date.monthValue}月" +
+                            "${next.date.dayOfMonth}日" +
+                            if (next.lunar) "（农历）" else "",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 1.dp),
+                    )
+                }
+            }
+            // 右侧倒计时徽标（原版列表行尾天数）。
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(percent = 50))
+                    .background(MaterialTheme.colorScheme.primaryContainer)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            ) {
                 Text(
                     specialCountdownLabel(day, today),
-                    fontSize = 15.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
                 )
             }
-            Text(
-                specialDateLabel(day),
-                fontSize = 15.sp,
-                lineHeight = 20.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 8.dp),
-            )
-            val next = SpecialDays.nextOccurrence(day, today, LunarCalendar::lunarToSolar)
-            val years = next?.let { SpecialDays.yearsLabel(it) } ?: ""
-            val detail = listOf(
-                SpecialDays.kindLabel(day.kind) +
-                    if (day.isCountdown) "" else " · ${SpecialDays.basisLabel(day.basis)}",
-                years,
-                if (next != null && !day.isCountdown) {
-                    "下次 ${next.date.year}年${next.date.monthValue}月${next.date.dayOfMonth}日" +
-                        if (next.lunar) "（农历）" else ""
-                } else {
-                    ""
-                },
-            ).filter { it.isNotBlank() }.joinToString(" · ")
-            Text(
-                detail,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp),
-            )
         }
     }
 }
@@ -330,11 +646,12 @@ internal fun specialDateLabel(day: SpecialDay): String {
 @Composable
 private fun SpecialDayEditor(
     initial: SpecialDay?,
+    initialKind: SpecialKind,
     onBack: () -> Unit,
     onSave: (SpecialDay) -> Unit,
     onDelete: (Long) -> Unit,
 ) {
-    var kind by remember { mutableStateOf(initial?.kind ?: SpecialKind.BIRTHDAY) }
+    var kind by remember { mutableStateOf(initial?.kind ?: initialKind) }
     var name by remember { mutableStateOf(initial?.name ?: "") }
     var basis by remember { mutableStateOf(initial?.basis ?: SpecialBasis.SOLAR) }
     // 以所选公历日期为锚：农历月日由它换算存下（编辑已有条目时先还原锚点日）。
@@ -380,12 +697,16 @@ private fun SpecialDayEditor(
         )
     }
     var note by remember { mutableStateOf(initial?.note ?: "") }
-    var showDatePicker by remember { mutableStateOf(false) }
-    var showTimePicker by remember { mutableStateOf(false) }
+    // 当前打开的选择底页：date/time/basis/remind，null 为无（原版选择页逻辑）。
+    var sheet by remember { mutableStateOf<String?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showDiscardConfirm by remember { mutableStateOf(false) }
 
     val anchorLunar = remember(anchorDate) { LunarCalendar.from(anchorDate) }
-    val canSave = name.isNotBlank()
+    // 原版校验：生日不能选未来日期（记年份时才判，年份不记只看月日无从判）。
+    val futureBirthday = kind == SpecialKind.BIRTHDAY && rememberYear &&
+        anchorDate.isAfter(LocalDate.now())
+    val canSave = name.isNotBlank() && !futureBirthday
 
     fun buildDraft(): SpecialDay {
         val isCountdown = kind == SpecialKind.COUNTDOWN
@@ -407,6 +728,31 @@ private fun SpecialDayEditor(
         )
     }
 
+    // 未保存修改判定：与打开时的初值逐项比，返回时先确认放弃（原版逻辑）。
+    val dirty = kind != (initial?.kind ?: initialKind) ||
+        name != (initial?.name ?: "") ||
+        basis != (initial?.basis ?: SpecialBasis.SOLAR) ||
+        rememberYear != (initial?.year != null) ||
+        note != (initial?.note ?: "") ||
+        remindDaysBefore !=
+        (initial?.remindDaysBefore ?: defaultSettings.specialRemindDaysBefore) ||
+        remindTime != (initial?.let {
+            LocalTime.of(it.remindMinuteOfDay / 60, it.remindMinuteOfDay % 60)
+        } ?: LocalTime.of(
+            defaultSettings.specialRemindMinuteOfDay / 60,
+            defaultSettings.specialRemindMinuteOfDay % 60,
+        )) ||
+        (initial != null && buildDraft().let { draft ->
+            draft.month != initial.month || draft.day != initial.day ||
+                draft.year != initial.year
+        }) ||
+        (initial == null && anchorDate != LocalDate.now())
+
+    fun requestBack() {
+        if (dirty) showDiscardConfirm = true else onBack()
+    }
+    BackHandler { requestBack() }
+
     Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
         Column(
             modifier = Modifier
@@ -414,8 +760,11 @@ private fun SpecialDayEditor(
                 .padding(padding),
         ) {
             SpecialTopBar(
-                title = if (initial == null) "新建" else "编辑",
-                onBack = onBack,
+                title = when {
+                    initial != null -> "编辑${SpecialDays.kindLabel(kind)}"
+                    else -> "新建${SpecialDays.kindLabel(kind)}"
+                },
+                onBack = ::requestBack,
             ) {
                 if (initial != null) {
                     IconButton(onClick = { showDeleteConfirm = true }) {
@@ -436,16 +785,51 @@ private fun SpecialDayEditor(
                     .padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                EditorCard {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (option in SpecialKind.entries) {
-                            ChoiceChip(
-                                label = SpecialDays.kindLabel(option),
-                                selected = kind == option,
-                                onClick = { kind = option },
+                // 类型页签：选中项下划线（editcountdown_fragment 页签排法）。
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    for (option in SpecialKind.entries) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable(role = Role.Button) { kind = option }
+                                .padding(top = 10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                SpecialDays.kindLabel(option),
+                                fontSize = 16.sp,
+                                fontWeight = if (kind == option) {
+                                    FontWeight.Bold
+                                } else {
+                                    FontWeight.Medium
+                                },
+                                color = if (kind == option) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .padding(top = 8.dp)
+                                    .width(48.dp)
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(percent = 50))
+                                    .background(
+                                        if (kind == option) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            Color.Transparent
+                                        },
+                                    ),
                             )
                         }
                     }
+                }
+
+                EditorCard {
+                    // 顶部大标题输入（editcountdown_fragment 首行 EditText）。
                     OutlinedTextField(
                         value = name,
                         onValueChange = { name = it },
@@ -462,21 +846,14 @@ private fun SpecialDayEditor(
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 12.dp),
+                            .padding(vertical = 12.dp),
                     )
-                }
-                EditorCard {
                     if (kind != SpecialKind.COUNTDOWN) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            for (option in SpecialBasis.entries) {
-                                ChoiceChip(
-                                    label = SpecialDays.basisLabel(option),
-                                    selected = basis == option,
-                                    onClick = { basis = option },
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(8.dp))
+                        ClickRow(
+                            label = "日期基准",
+                            value = SpecialDays.basisLabel(basis),
+                            onClick = { sheet = "basis" },
+                        )
                     }
                     ClickRow(
                         label = if (kind == SpecialKind.COUNTDOWN) "目标日" else "日期",
@@ -484,8 +861,17 @@ private fun SpecialDayEditor(
                             "${anchorDate.dayOfMonth}日 · 农历" +
                             LunarCalendar.monthName(anchorLunar.month, anchorLunar.isLeapMonth) +
                             LunarCalendar.dayName(anchorLunar.day),
-                        onClick = { showDatePicker = true },
+                        onClick = { sheet = "date" },
                     )
+                    if (futureBirthday) {
+                        Text(
+                            "你不能输入未来的生日哦！",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(vertical = 6.dp),
+                        )
+                    }
                     if (kind != SpecialKind.COUNTDOWN) {
                         Row(
                             modifier = Modifier
@@ -523,6 +909,7 @@ private fun SpecialDayEditor(
                         )
                     }
                 }
+
                 EditorCard {
                     Text(
                         "提醒",
@@ -530,26 +917,18 @@ private fun SpecialDayEditor(
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(vertical = 6.dp),
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for ((days, label) in listOf(
-                            0 to "当天",
-                            1 to "提前1天",
-                            3 to "提前3天",
-                            7 to "提前7天",
-                        )) {
-                            ChoiceChip(
-                                label = label,
-                                selected = remindDaysBefore == days,
-                                onClick = { remindDaysBefore = days },
-                            )
-                        }
-                    }
+                    ClickRow(
+                        label = "提前",
+                        value = remindLabel(remindDaysBefore),
+                        onClick = { sheet = "remind" },
+                    )
                     ClickRow(
                         label = "时刻",
                         value = "%02d:%02d".format(remindTime.hour, remindTime.minute),
-                        onClick = { showTimePicker = true },
+                        onClick = { sheet = "time" },
                     )
                 }
+
                 EditorCard {
                     OutlinedTextField(
                         value = note,
@@ -561,33 +940,89 @@ private fun SpecialDayEditor(
                             .padding(vertical = 8.dp),
                     )
                 }
-                Button(
-                    onClick = { onSave(buildDraft()) },
-                    enabled = canSave,
-                    shape = RoundedCornerShape(percent = 50),
+
+                // 底部保存大按钮 + 删除文字钮（原版编辑页底部排法）。
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp),
-                ) { Text("保存") }
+                        .height(52.dp)
+                        .clip(RoundedCornerShape(percent = 50))
+                        .background(
+                            if (canSave) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                        )
+                        .clickable(
+                            role = Role.Button,
+                            enabled = canSave,
+                        ) { onSave(buildDraft()) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "保存",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (canSave) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
+                if (initial != null) {
+                    Text(
+                        "删除${SpecialDays.kindLabel(kind)}",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.error,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(percent = 50))
+                            .clickable(role = Role.Button) { showDeleteConfirm = true }
+                            .padding(vertical = 12.dp),
+                    )
+                }
                 Spacer(Modifier.height(24.dp))
             }
         }
     }
 
-    if (showDatePicker) {
-        SpecialDatePickDialog(
+    when (sheet) {
+        "date" -> SpecialDatePickDialog(
             initial = anchorDate,
-            onDismiss = { showDatePicker = false },
+            onDismiss = { sheet = null },
             onPick = { anchorDate = it },
         )
-    }
-    if (showTimePicker) {
-        SpecialTimePickDialog(
+        "time" -> SpecialTimePickDialog(
             initial = remindTime,
-            onDismiss = { showTimePicker = false },
+            onDismiss = { sheet = null },
             onPick = { remindTime = it },
         )
+        "basis" -> ChoiceBottomSheet(
+            title = "日期基准",
+            options = SpecialBasis.entries.map { SpecialDays.basisLabel(it) },
+            selectedIndex = SpecialBasis.entries.indexOf(basis),
+            onDismiss = { sheet = null },
+            onPick = { index ->
+                basis = SpecialBasis.entries[index]
+                sheet = null
+            },
+        )
+        "remind" -> ChoiceBottomSheet(
+            title = "提前提醒",
+            options = remindOptions.map { remindLabel(it) },
+            selectedIndex = remindOptions.indexOf(remindDaysBefore).coerceAtLeast(0),
+            onDismiss = { sheet = null },
+            onPick = { index ->
+                remindDaysBefore = remindOptions[index]
+                sheet = null
+            },
+        )
     }
+
     if (showDeleteConfirm && initial != null) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
@@ -607,7 +1042,31 @@ private fun SpecialDayEditor(
             },
         )
     }
+
+    if (showDiscardConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDiscardConfirm = false },
+            shape = RoundedCornerShape(28.dp),
+            title = { Text("放弃修改？") },
+            text = { Text("尚未保存的修改将丢失。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDiscardConfirm = false
+                        onBack()
+                    },
+                ) { Text("放弃") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardConfirm = false }) { Text("继续编辑") }
+            },
+        )
+    }
 }
+
+private val remindOptions = listOf(0, 1, 3, 7)
+
+private fun remindLabel(days: Int): String = if (days == 0) "当天" else "提前${days}天"
 
 @Composable
 private fun EditorCard(content: @Composable () -> Unit) {
@@ -624,6 +1083,7 @@ private fun EditorCard(content: @Composable () -> Unit) {
     }
 }
 
+/** 编辑行：标签 + 值 + ›（原版编辑页行排法），整行点开选择底页。 */
 @Composable
 private fun ClickRow(label: String, value: String, onClick: () -> Unit) {
     Row(
@@ -638,7 +1098,7 @@ private fun ClickRow(label: String, value: String, onClick: () -> Unit) {
             label,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.width(64.dp),
+            modifier = Modifier.width(72.dp),
         )
         Text(
             value,
@@ -646,35 +1106,13 @@ private fun ClickRow(label: String, value: String, onClick: () -> Unit) {
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f),
         )
-    }
-}
-
-@Composable
-private fun ChoiceChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(percent = 50))
-            .background(
-                if (selected) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceVariant
-                },
-            )
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-    ) {
-        Text(
-            label,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-            color = if (selected) {
-                MaterialTheme.colorScheme.onPrimaryContainer
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
+        Icon(
+            Icons.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

@@ -212,7 +212,7 @@ object Almanac {
 
     /** 某公历年的 24 节气日期（北京时间），如 2026 清明 4 月 5 日、冬至 12 月 22 日。 */
     fun solarTerms(year: Int): List<Pair<String, LocalDate>> =
-        termCache.getOrPut(year) { computeSolarTerms(year) }
+        synchronized(termCache) { termCache.getOrPut(year) { computeSolarTerms(year) } }
 
     fun solarTermOn(date: LocalDate): String? =
         solarTerms(date.year).firstOrNull { it.second == date }?.first

@@ -104,7 +104,7 @@ class EventViewModel(
     }
 
     /** 新建草稿：默认选中日下一整点开始、1 小时，日历选第一个可写的。 */
-    fun prepareNewDraft(date: LocalDate) {
+    fun prepareNewDraft(date: LocalDate, hour: Int? = null) {
         clearEditorDraft()
         val gen = ++generation
         loadJob?.cancel()
@@ -113,7 +113,9 @@ class EventViewModel(
             val calendars = withContext(Dispatchers.IO) { repository.queryCalendars() }
             if (gen != generation) return@launch
             val now = LocalDateTime.now()
-            val start = if (date == now.toLocalDate()) {
+            val start = if (hour != null) {
+                LocalDateTime.of(date, LocalTime.of(hour.coerceIn(0, 23), 0))
+            } else if (date == now.toLocalDate()) {
                 now.plusHours(1).withMinute(0).withSecond(0).withNano(0)
             } else {
                 LocalDateTime.of(date, LocalTime.of(9, 0))

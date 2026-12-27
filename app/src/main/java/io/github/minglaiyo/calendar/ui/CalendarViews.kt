@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -60,6 +61,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -92,6 +94,7 @@ fun WeekView(
     onSelect: (LocalDate) -> Unit,
     onShiftWeek: (Long) -> Unit,
     onEventClick: (CalendarEvent) -> Unit,
+    onCreateAt: (LocalDate, Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val week = remember(state.selectedDate, settings.firstDayOfWeek) {
@@ -110,9 +113,21 @@ fun WeekView(
             .background(MaterialTheme.colorScheme.surfaceContainerLow)
             .padding(horizontal = 6.dp, vertical = 6.dp),
     ) {
+        // 原版周视图左右滑切周（表头区滑动，时间轴保留竖滚）。
+        var dragX by remember { mutableStateOf(0f) }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .pointerInput(Unit) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { dragX = 0f },
+                        onDragEnd = {
+                            if (dragX < -80f) onShiftWeek(1)
+                            if (dragX > 80f) onShiftWeek(-1)
+                        },
+                        onHorizontalDrag = { _, amount -> dragX += amount },
+                    )
+                }
                 .padding(horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -206,6 +221,7 @@ fun WeekView(
             week = week,
             onSelect = onSelect,
             onEventClick = onEventClick,
+            onCreateAt = onCreateAt,
             modifier = Modifier.weight(1f),
         )
     }
@@ -405,6 +421,7 @@ private fun WeekTimeGrid(
     week: List<LocalDate>,
     onSelect: (LocalDate) -> Unit,
     onEventClick: (CalendarEvent) -> Unit,
+    onCreateAt: (LocalDate, Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val scrollState = rememberScrollState()
@@ -493,11 +510,20 @@ private fun WeekTimeGrid(
                                 .offset(y = HOUR_HEIGHT * hour),
                         )
                     }
-                    // 点空白处选中该日。
+                    // 点空白处选中该日；长按在该小时新建（原版周/日视图逻辑）。
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .clickable(role = Role.Button) { onSelect(date) },
+                            .pointerInput(date) {
+                                androidx.compose.foundation.gestures.detectTapGestures(
+                                    onTap = { onSelect(date) },
+                                    onLongPress = { offset ->
+                                        val hour = (offset.y / size.height * 24)
+                                            .toInt().coerceIn(0, 23)
+                                        onCreateAt(date, hour)
+                                    },
+                                )
+                            },
                     )
                     val placed = remember(state.eventsByDate, date) {
                         placeDayEvents(state.eventsByDate[date].orEmpty(), date)
@@ -641,8 +667,10 @@ fun YearView(
             items(CalendarDates.yearMonths(year), key = { it.toString() }) { month ->
                 MiniMonth(
                     month = month,
-                    state = state,
-                    settings = settings,
+                    today = state.today,
+                    selectedDate = state.selectedDate,
+                    yearEventDates = state.yearEventDates,
+                    firstDayOfWeek = settings.firstDayOfWeek,
                     onSelectDay = onSelectDay,
                     onOpenMonth = onOpenMonth,
                 )
@@ -654,13 +682,15 @@ fun YearView(
 @Composable
 private fun MiniMonth(
     month: YearMonth,
-    state: HomeUiState,
-    settings: AppSettings,
+    today: LocalDate,
+    selectedDate: LocalDate,
+    yearEventDates: Set<LocalDate>,
+    firstDayOfWeek: java.time.DayOfWeek,
     onSelectDay: (LocalDate) -> Unit,
     onOpenMonth: (YearMonth) -> Unit,
 ) {
-    val grid = remember(month, settings.firstDayOfWeek) {
-        CalendarDates.monthGrid(month, settings.firstDayOfWeek)
+    val grid = remember(month, firstDayOfWeek) {
+        CalendarDates.monthGrid(month, firstDayOfWeek)
     }
     val festivalColor = if (LocalIsDark.current) {
         CalendarColors.festivalDark
@@ -679,7 +709,7 @@ private fun MiniMonth(
                 text = "${month.monthValue}月",
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
-                color = if (month == YearMonth.from(state.today)) {
+                color = if (month == YearMonth.from(today)) {
                     festivalColor
                 } else {
                     MaterialTheme.colorScheme.onSurface
@@ -690,7 +720,7 @@ private fun MiniMonth(
                     .padding(horizontal = 4.dp, vertical = 2.dp),
             )
             Row(modifier = Modifier.fillMaxWidth()) {
-                for (dayOfWeek in CalendarDates.weekdayHeader(settings.firstDayOfWeek)) {
+                for (dayOfWeek in CalendarDates.weekdayHeader(firstDayOfWeek)) {
                     Text(
                         text = CalendarDates.weekdayName(dayOfWeek),
                         modifier = Modifier.weight(1f),
@@ -705,8 +735,8 @@ private fun MiniMonth(
                     for (col in 0 until 7) {
                         val date = grid[row * 7 + col]
                         val inMonth = YearMonth.from(date) == month
-                        val isToday = date == state.today
-                        val isSelected = date == state.selectedDate
+                        val isToday = date == today
+                        val isSelected = date == selectedDate
                         val shape = RoundedCornerShape(6.dp)
                         Column(
                             modifier = Modifier
@@ -754,7 +784,7 @@ private fun MiniMonth(
                                     .size(3.dp)
                                     .clip(CircleShape)
                                     .background(
-                                        if (inMonth && date in state.yearEventDates) {
+                                        if (inMonth && date in yearEventDates) {
                                             MaterialTheme.colorScheme.onSurfaceVariant
                                         } else {
                                             Color.Transparent

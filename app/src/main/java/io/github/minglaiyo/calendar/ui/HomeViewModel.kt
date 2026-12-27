@@ -44,6 +44,9 @@ data class HomeUiState(
     val searching: Boolean = false,
     /** 生日/纪念日/倒计时发生表（月格标记 + 议程卡片，本地存储与日历权限无关）。 */
     val specialsByDate: Map<LocalDate, List<SpecialOccurrence>> = emptyMap(),
+    /** 月格圆点日期集合（IO 线程预计算，月格不再查 map）。 */
+    val eventDates: Set<LocalDate> = emptySet(),
+    val specialDates: Set<LocalDate> = emptySet(),
 ) {
     val today: LocalDate get() = LocalDate.now()
 }
@@ -106,6 +109,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectDate(date: LocalDate) {
+        if (date == _uiState.value.selectedDate) return
         _uiState.update {
             it.copy(selectedDate = date, visibleMonth = YearMonth.from(date))
         }
@@ -169,17 +173,17 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         val year = state.selectedDate.year
         yearJob?.cancel()
         yearJob = viewModelScope.launch {
-            val events = withContext(Dispatchers.IO) {
-                repository.queryEvents(LocalDate.of(year, 1, 1), LocalDate.of(year, 12, 31))
+            val dates = withContext(Dispatchers.IO) {
+                val result = mutableSetOf<LocalDate>()
+                for (event in repository.queryEvents(
+                    LocalDate.of(year, 1, 1), LocalDate.of(year, 12, 31),
+                )) {
+                    for (date in event.dates()) if (date.year == year) result += date
+                }
+                result
             }
             // 加载期间用户已切年，旧结果不覆盖。
             if (_uiState.value.selectedDate.year != year) return@launch
-            val dates = mutableSetOf<LocalDate>()
-            for (event in events) {
-                for (date in event.dates()) {
-                    if (date.year == year) dates += date
-                }
-            }
             _uiState.update { it.copy(yearEventDates = dates) }
         }
     }
@@ -266,7 +270,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             }
             loadedFrom = from
             loadedTo = to
-            _uiState.update { it.copy(eventsByDate = byDate, loading = false) }
+            _uiState.update {
+                it.copy(eventsByDate = byDate, eventDates = byDate.keys, loading = false)
+            }
         }
         if (state.viewMode == CalendarViewMode.YEAR) loadYearEventDates()
     }
@@ -293,7 +299,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 SpecialDays.occurrencesBetween(days, from, to, LunarCalendar::lunarToSolar)
                     .groupBy { occurrence -> occurrence.date }
             }
-            _uiState.update { it.copy(specialsByDate = grouped) }
+            _uiState.update {
+                it.copy(specialsByDate = grouped, specialDates = grouped.keys)
+            }
         }
     }
 }

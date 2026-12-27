@@ -5,6 +5,8 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,9 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.KeyboardArrowRight
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -32,7 +32,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
@@ -351,7 +350,7 @@ fun SettingsScreen(
     }
 
     when (choiceDialog) {
-        "firstDay" -> ChoiceDialog(
+        "firstDay" -> ChoiceBottomSheet(
             title = "一周从哪天开始",
             options = AppSettings.FIRST_DAY_OPTIONS.map { firstDayLabel(it) },
             selectedIndex = AppSettings.FIRST_DAY_OPTIONS.indexOf(settings.firstDayOfWeek),
@@ -363,7 +362,7 @@ fun SettingsScreen(
                 choiceDialog = null
             },
         )
-        "reminder" -> ChoiceDialog(
+        "reminder" -> ChoiceBottomSheet(
             title = "新建事件默认提醒",
             options = AppSettings.REMINDER_OPTIONS.map {
                 if (it < 0) "不提醒" else reminderLabel(it)
@@ -376,7 +375,7 @@ fun SettingsScreen(
                 choiceDialog = null
             },
         )
-        "specialDays" -> ChoiceDialog(
+        "specialDays" -> ChoiceBottomSheet(
             title = "生日/纪念/倒计时默认提前",
             options = AppSettings.SPECIAL_DAYS_OPTIONS.map {
                 if (it == 0) "当天" else "提前 $it 天"
@@ -393,7 +392,7 @@ fun SettingsScreen(
         )
         "importCalendar" -> {
             val writable = calendars.filter { it.canCreate }
-            ChoiceDialog(
+            ChoiceBottomSheet(
                 title = "导入到",
                 options = writable.map { it.displayName },
                 selectedIndex = writable.indexOfFirst { it.id == importCalendarId },
@@ -412,27 +411,26 @@ fun SettingsScreen(
             initialMinute = settings.specialRemindMinuteOfDay % 60,
             is24Hour = true,
         )
-        AlertDialog(
-            onDismissRequest = { showSpecialTimePicker = false },
-            shape = RoundedCornerShape(28.dp),
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        update {
-                            it.copy(
-                                specialRemindMinuteOfDay =
-                                    pickerState.hour * 60 + pickerState.minute,
-                            )
-                        }
-                        showSpecialTimePicker = false
-                    },
-                ) { Text("确定") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showSpecialTimePicker = false }) { Text("取消") }
-            },
-            text = { TimePicker(state = pickerState) },
-        )
+        CalendarBottomSheet(
+            title = "默认提醒时刻",
+            onDismiss = { showSpecialTimePicker = false },
+        ) {
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                TimePicker(state = pickerState)
+            }
+            SheetActionRow(
+                onCancel = { showSpecialTimePicker = false },
+                onConfirm = {
+                    update {
+                        it.copy(
+                            specialRemindMinuteOfDay =
+                                pickerState.hour * 60 + pickerState.minute,
+                        )
+                    }
+                    showSpecialTimePicker = false
+                },
+            )
+        }
     }
 }
 
@@ -515,49 +513,4 @@ private fun OptionRow(label: String, value: String, onClick: () -> Unit) {
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
-}
-
-@Composable
-private fun ChoiceDialog(
-    title: String,
-    options: List<String>,
-    selectedIndex: Int,
-    onDismiss: () -> Unit,
-    onPick: (Int) -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(28.dp),
-        title = { Text(title, fontWeight = FontWeight.Bold) },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
-        },
-        text = {
-            Column {
-                options.forEachIndexed { index, option ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onPick(index) }
-                            .padding(vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            option,
-                            fontSize = 15.sp,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (index == selectedIndex) {
-                            Icon(
-                                Icons.Filled.Check,
-                                contentDescription = "已选",
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                    }
-                }
-            }
-        },
-    )
 }

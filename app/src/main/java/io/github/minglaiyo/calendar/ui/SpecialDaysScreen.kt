@@ -33,7 +33,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -689,27 +688,19 @@ private fun SpecialDatePickDialog(
         initialSelectedDateMillis = initial.atStartOfDay(ZoneOffset.UTC)
             .toInstant().toEpochMilli(),
     )
-    DatePickerDialog(
-        onDismissRequest = onDismiss,
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    pickerState.selectedDateMillis?.let { millis ->
-                        onPick(
-                            Instant.ofEpochMilli(millis)
-                                .atZone(ZoneOffset.UTC)
-                                .toLocalDate(),
-                        )
-                    }
-                    onDismiss()
-                },
-            ) { Text("确定") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
-        },
-    ) {
+    CalendarBottomSheet(title = "选择日期", onDismiss = onDismiss) {
         DatePicker(state = pickerState, showModeToggle = false)
+        SheetActionRow(
+            onCancel = onDismiss,
+            onConfirm = {
+                pickerState.selectedDateMillis?.let { millis ->
+                    onPick(
+                        Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate(),
+                    )
+                }
+                onDismiss()
+            },
+        )
     }
 }
 
@@ -725,25 +716,16 @@ private fun SpecialTimePickDialog(
         initialMinute = initial.minute,
         is24Hour = true,
     )
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(28.dp),
-        title = { Text("提醒时刻") },
-        text = {
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                TimePicker(state = pickerState)
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    onPick(LocalTime.of(pickerState.hour, pickerState.minute))
-                    onDismiss()
-                },
-            ) { Text("确定") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
-        },
-    )
+    CalendarBottomSheet(title = "提醒时刻", onDismiss = onDismiss) {
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            TimePicker(state = pickerState)
+        }
+        SheetActionRow(
+            onCancel = onDismiss,
+            onConfirm = {
+                onPick(LocalTime.of(pickerState.hour, pickerState.minute))
+                onDismiss()
+            },
+        )
+    }
 }

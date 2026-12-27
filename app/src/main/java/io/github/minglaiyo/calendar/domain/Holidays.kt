@@ -181,8 +181,14 @@ object Holidays {
         "冬至" to "白昼最短，数九寒天开始，北方吃饺子、南方吃汤圆。",
     )
 
+    // 全年节日表缓存：festivalsOn 曾每次重算全年农历换算，议程/月格反复调用是卡顿源。
+    private val yearCache = mutableMapOf<Int, List<Festival>>()
+
     /** 某公历年的全部节日（传统+节气+现代），按日期排序。 */
-    fun festivalsOfYear(year: Int): List<Festival> {
+    fun festivalsOfYear(year: Int): List<Festival> =
+        synchronized(yearCache) { yearCache.getOrPut(year) { computeFestivalsOfYear(year) } }
+
+    private fun computeFestivalsOfYear(year: Int): List<Festival> {
         val result = mutableListOf<Festival>()
         // 农历节日：腊八/小年/除夕可能落在次年公历 1 月，故扫前后两个农历年再过滤。
         for (lunarYear in year - 1..year) {

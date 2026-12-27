@@ -36,7 +36,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -393,25 +392,17 @@ private fun DatePickDialog(
         initialSelectedDateMillis = initial.atStartOfDay(ZoneOffset.UTC)
             .toInstant().toEpochMilli(),
     )
-    DatePickerDialog(
-        onDismissRequest = onDismiss,
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    pickerState.selectedDateMillis?.let { millis ->
-                        onPick(
-                            Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate(),
-                        )
-                    }
-                    onDismiss()
-                },
-            ) { Text("确定") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
-        },
-    ) {
+    CalendarBottomSheet(title = "选择日期", onDismiss = onDismiss) {
         DatePicker(state = pickerState, showModeToggle = false)
+        SheetActionRow(
+            onCancel = onDismiss,
+            onConfirm = {
+                pickerState.selectedDateMillis?.let { millis ->
+                    onPick(Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate())
+                }
+                onDismiss()
+            },
+        )
     }
 }
 
@@ -427,26 +418,18 @@ private fun TimePickDialog(
         initialMinute = initial.minute,
         is24Hour = true,
     )
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("选择时间") },
-        text = {
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                TimePicker(state = pickerState)
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    onPick(LocalTime.of(pickerState.hour, pickerState.minute))
-                    onDismiss()
-                },
-            ) { Text("确定") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
-        },
-    )
+    CalendarBottomSheet(title = "选择时间", onDismiss = onDismiss) {
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            TimePicker(state = pickerState)
+        }
+        SheetActionRow(
+            onCancel = onDismiss,
+            onConfirm = {
+                onPick(LocalTime.of(pickerState.hour, pickerState.minute))
+                onDismiss()
+            },
+        )
+    }
 }
 
 @Composable
@@ -982,10 +965,10 @@ fun EventEditorScreen(
                         )
                     },
                 )
-                EditorDialog.CALENDAR -> AlertDialog(
-                    onDismissRequest = { dialog = EditorDialog.NONE },
-                    title = { Text("选择日历") },
-                    text = {
+                EditorDialog.CALENDAR -> CalendarBottomSheet(
+                    title = "选择日历",
+                    onDismiss = { dialog = EditorDialog.NONE },
+                ) {
                         Column {
                             val writable = state.calendars.filter { it.canCreate }
                             if (writable.isEmpty()) {
@@ -1024,15 +1007,11 @@ fun EventEditorScreen(
                                 }
                             }
                         }
-                    },
-                    confirmButton = {
-                        TextButton(onClick = { dialog = EditorDialog.NONE }) { Text("取消") }
-                    },
-                )
-                EditorDialog.REPEAT -> AlertDialog(
-                    onDismissRequest = { dialog = EditorDialog.NONE },
-                    title = { Text("重复") },
-                    text = {
+                }
+                EditorDialog.REPEAT -> CalendarBottomSheet(
+                    title = "重复",
+                    onDismiss = { dialog = EditorDialog.NONE },
+                ) {
                         Column {
                             if (draft.repeat.customRule != null) {
                                 Text(
@@ -1072,17 +1051,13 @@ fun EventEditorScreen(
                                 }
                             }
                         }
-                    },
-                    confirmButton = {
-                        TextButton(onClick = { dialog = EditorDialog.NONE }) { Text("取消") }
-                    },
-                )
+                }
                 EditorDialog.REMINDER -> {
                     var customMinutes by remember(sessionKey) { mutableStateOf("") }
-                    AlertDialog(
-                        onDismissRequest = { dialog = EditorDialog.NONE },
-                        title = { Text("添加提醒") },
-                        text = {
+                    CalendarBottomSheet(
+                        title = "添加提醒",
+                        onDismiss = { dialog = EditorDialog.NONE },
+                    ) {
                             Column {
                                 for (minutes in REMINDER_PRESETS) {
                                     if (draft.reminders.any {
@@ -1147,13 +1122,7 @@ fun EventEditorScreen(
                                     ) { Text("添加") }
                                 }
                             }
-                        },
-                        confirmButton = {
-                            TextButton(onClick = { dialog = EditorDialog.NONE }) {
-                                Text("取消")
-                            }
-                        },
-                    )
+                    }
                 }
             }
 

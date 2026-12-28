@@ -17,6 +17,7 @@ import java.time.LocalDateTime
 import java.time.LocalTime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -40,7 +41,8 @@ data class EventUiState(
  * 竞态防护：详情/准备共用一个 Job + generation，旧请求后到不覆盖新页面
  * （看 A 慢加载、返回打开 B，A 的结果不能盖掉 B 更不能删错）；
  * 保存/删除期间 saving 锁导航（UI 层），回调只认当前 generation。
- * 草稿同步写 SavedStateHandle，进程死亡恢复后编辑器不死页、输入不丢。
+ * 草稿防抖写 SavedStateHandle（停止输入 500ms 后落盘），进程死亡恢复后
+ * 编辑器不死页、输入不丢；每敲一字全量序列化太贵，长备注可感知延迟。
  */
 class EventViewModel(
     application: Application,
@@ -57,6 +59,7 @@ class EventViewModel(
     val uiState: StateFlow<EventUiState> = _uiState.asStateFlow()
 
     private var loadJob: Job? = null
+    private var draftWriteJob: Job? = null
     private var generation = 0
 
     init {
@@ -77,11 +80,26 @@ class EventViewModel(
 
     fun onDraftChanged(draft: EventDraft) {
         currentDraft = draft
-        savedStateHandle[KEY_DRAFT] = draft.encodeToString()
+        // 防抖：连续输入只取消重排，停手 500ms 才全量序列化写 SavedStateHandle。
+        draftWriteJob?.cancel()
+        draftWriteJob = viewModelScope.launch {
+            delay(DRAFT_WRITE_DEBOUNCE_MS)
+            savedStateHandle[KEY_DRAFT] = draft.encodeToString()
+        }
+    }
+
+    /** 立即落盘待写的草稿（保存前调用，进程在保存中被杀也能恢复最新输入）。 */
+    private fun flushDraftWrite() {
+        draftWriteJob?.cancel()
+        draftWriteJob = null
+        currentDraft?.let { savedStateHandle[KEY_DRAFT] = it.encodeToString() }
     }
 
     /** 放弃/离开编辑器时清掉恢复草稿，避免下次冷启冒出旧输入。 */
     fun clearEditorDraft() {
+        // 先取消待写任务，否则它会在清掉之后把旧草稿写回来。
+        draftWriteJob?.cancel()
+        draftWriteJob = null
         currentDraft = null
         savedStateHandle.remove<String>(KEY_DRAFT)
     }
@@ -170,6 +188,7 @@ class EventViewModel(
     /** 保存；成功回调新/原事件 id，失败留在编辑器并报错。保存中不接受第二次。 */
     fun save(draft: EventDraft, onSaved: (Long) -> Unit) {
         if (_uiState.value.saving) return
+        flushDraftWrite()
         val gen = ++generation
         loadJob?.cancel()
         _uiState.update { it.copy(saving = true, error = null) }
@@ -211,5 +230,6 @@ class EventViewModel(
 
     private companion object {
         const val KEY_DRAFT = "editorDraft"
+        const val DRAFT_WRITE_DEBOUNCE_MS = 500L
     }
 }

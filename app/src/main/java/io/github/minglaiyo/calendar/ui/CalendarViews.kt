@@ -78,12 +78,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.minglaiyo.calendar.data.CalendarEvent
-import io.github.minglaiyo.calendar.domain.AppSettings
 import io.github.minglaiyo.calendar.domain.Almanac
 import io.github.minglaiyo.calendar.domain.CalendarDates
 import io.github.minglaiyo.calendar.lunar.LunarCalendar
+import io.github.minglaiyo.calendar.lunar.LunarDate
 import io.github.minglaiyo.calendar.ui.theme.CalendarColors
 import io.github.minglaiyo.calendar.ui.theme.LocalIsDark
+import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -96,6 +97,30 @@ private val HOUR_HEIGHT = 48.dp
 private const val TIME_GUTTER_DP = 44
 
 /**
+ * 月格/周表头农历小字缓存（按公历日期）。
+ * LunarCalendar.from() 每次构造 ICU ChineseCalendar，月 pager 常驻
+ * 3 页 × 42 格、同一天补位/正位重复出现，无缓存时滑月一帧要算几十次。
+ * 这里只缓存换算结果（不改 LunarCalendar 本身），LRU 上限约 18 个月格，
+ * 滑出再滑回直接命中。除夕判定复用次日的缓存，不再单独换算一次。
+ * 只在主线程组合期调用，synchronized 只是防将来误用。
+ */
+private val lunarCache = object : LinkedHashMap<LocalDate, LunarDate>(256, 0.75f, true) {
+    override fun removeEldestEntry(
+        eldest: MutableMap.MutableEntry<LocalDate, LunarDate>?,
+    ): Boolean = size > 768
+}
+
+internal fun cachedLunar(date: LocalDate): LunarDate = synchronized(lunarCache) {
+    lunarCache.getOrPut(date) { LunarCalendar.from(date) }
+}
+
+/** 除夕判定走缓存：明天是正月初一则今天是除夕（与 LunarCalendar.isEve 同义）。 */
+internal fun cachedLunarEve(date: LocalDate): Boolean {
+    val tomorrow = cachedLunar(date.plusDays(1))
+    return tomorrow.month == 1 && tomorrow.day == 1 && !tomorrow.isLeapMonth
+}
+
+/**
  * 周视图（原版 month_and_week_layout 的 weekpager + AOSP DayView 逻辑）：
  * 顶部周范围行（左右滑/箭头切周）→ 星期/日号/农历表头 → 虚线分隔
  * （原版 XuiDashLightLine）→ 全天行（跨天事件连成一条）→ 时间轴网格。
@@ -103,16 +128,22 @@ private const val TIME_GUTTER_DP = 44
  */
 @Composable
 fun WeekView(
-    state: HomeUiState,
-    settings: AppSettings,
+    selectedDate: LocalDate,
+    today: LocalDate,
+    eventsByDate: Map<LocalDate, List<CalendarEvent>>,
+    firstDayOfWeek: DayOfWeek,
+    showWeekNumber: Boolean,
+    showLunar: Boolean,
+    showFestival: Boolean,
+    writeGranted: Boolean,
     onSelect: (LocalDate) -> Unit,
     onShiftWeek: (Long) -> Unit,
     onEventClick: (CalendarEvent) -> Unit,
     onCreateAt: (LocalDate, Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val week = remember(state.selectedDate, settings.firstDayOfWeek) {
-        CalendarDates.weekOf(state.selectedDate, settings.firstDayOfWeek)
+    val week = remember(selectedDate, firstDayOfWeek) {
+        CalendarDates.weekOf(selectedDate, firstDayOfWeek)
     }
     Column(modifier = modifier.fillMaxWidth()) {
         // 原版周视图靠 weekpager 左右滑切周；滑动区覆盖范围行+表头+全天行，
@@ -143,7 +174,7 @@ fun WeekView(
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
-                if (settings.showWeekNumber) {
+                if (showWeekNumber) {
                     Text(
                         text = "第${CalendarDates.weekNumber(week.first())}周",
                         fontSize = 11.sp,
@@ -180,9 +211,10 @@ fun WeekView(
                 for (date in week) {
                     WeekHeaderCell(
                         date = date,
-                        isToday = date == state.today,
-                        isSelected = date == state.selectedDate,
-                        settings = settings,
+                        isToday = date == today,
+                        isSelected = date == selectedDate,
+                        showLunar = showLunar,
+                        showFestival = showFestival,
                         onSelect = onSelect,
                         modifier = Modifier.weight(1f),
                     )
@@ -191,14 +223,17 @@ fun WeekView(
             DashedDivider(
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp),
             )
-            AllDayRow(state = state, week = week, onEventClick = onEventClick)
+            AllDayRow(eventsByDate = eventsByDate, week = week, onEventClick = onEventClick)
         }
         HorizontalDivider(
             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
             modifier = Modifier.padding(start = 12.dp, end = 12.dp),
         )
         WeekTimeGrid(
-            state = state,
+            selectedDate = selectedDate,
+            today = today,
+            eventsByDate = eventsByDate,
+            writeGranted = writeGranted,
             week = week,
             onSelect = onSelect,
             onEventClick = onEventClick,
@@ -213,25 +248,31 @@ private fun WeekHeaderCell(
     date: LocalDate,
     isToday: Boolean,
     isSelected: Boolean,
-    settings: AppSettings,
+    showLunar: Boolean,
+    showFestival: Boolean,
     onSelect: (LocalDate) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val dark = LocalIsDark.current
     val festivalColor = if (dark) CalendarColors.festivalDark else CalendarColors.festival
-    // 农历小字优先级与月格一致：农历节日 > 节气 > 农历日，开关关掉的来源不显示。
-    val lunarLabel = remember(date, settings.showLunar, settings.showFestival) {
-        val lunar = LunarCalendar.from(date)
-        val eve = LunarCalendar.isEve(date)
-        val festival = settings.showFestival && LunarCalendar.isFestival(lunar, eve)
-        val solarTerm = if (settings.showFestival) Almanac.solarTermOn(date) else null
-        val text = when {
-            festival -> LunarCalendar.cellLabel(lunar, eve)
-            solarTerm != null -> solarTerm
-            settings.showLunar -> LunarCalendar.cellLabel(lunar, eve)
-            else -> ""
+    // 农历小字优先级与月格一致：农历节日 > 节气 > 农历日，开关关掉的来源不显示也不算；
+    // 换算走按日期缓存，与月格共享同一份结果。
+    val lunarLabel = remember(date, showLunar, showFestival) {
+        if (!showLunar && !showFestival) {
+            "" to false
+        } else {
+            val lunar = cachedLunar(date)
+            val eve = cachedLunarEve(date)
+            val festival = showFestival && LunarCalendar.isFestival(lunar, eve)
+            val solarTerm = if (showFestival) Almanac.solarTermOn(date) else null
+            val text = when {
+                festival -> LunarCalendar.cellLabel(lunar, eve)
+                solarTerm != null -> solarTerm
+                showLunar -> LunarCalendar.cellLabel(lunar, eve)
+                else -> ""
+            }
+            text to (festival || solarTerm != null)
         }
-        text to (festival || solarTerm != null)
     }
     val shape = RoundedCornerShape(14.dp)
     Column(
@@ -367,12 +408,12 @@ private data class AllDaySegment(
  */
 @Composable
 private fun AllDayRow(
-    state: HomeUiState,
+    eventsByDate: Map<LocalDate, List<CalendarEvent>>,
     week: List<LocalDate>,
     onEventClick: (CalendarEvent) -> Unit,
 ) {
-    val segments = remember(state.eventsByDate, week) {
-        val all = distinctWeekEvents(week.flatMap { state.eventsByDate[it].orEmpty() })
+    val segments = remember(eventsByDate, week) {
+        val all = distinctWeekEvents(week.flatMap { eventsByDate[it].orEmpty() })
         val spans = all.mapNotNull { event ->
             val dates = weekAllDayDates(event)?.filter { it in week }
                 ?: week.filter { isAllDayOn(event, it) }
@@ -530,8 +571,11 @@ private fun placeDayEvents(events: List<CalendarEvent>, date: LocalDate): List<P
         .map { event ->
             val start = ((maxOf(event.beginMillis, dayStart) - dayStart) / 60_000L)
                 .toInt().coerceIn(0, 1439)
-            val end = ((minOf(event.endMillis, dayEnd) - dayStart) / 60_000L)
-                .toInt().coerceIn(start + 15, 1440)
+            // 最短 15 分钟，但 23:46 后开始时 start+15 超过 1440，
+            // 直接 coerceIn(start+15, 1440) 会 min>max 抛异常崩周视图；
+            // 先把下限钳到 1440 再取 max，晚间短事件贴到午夜为止。
+            val rawEnd = ((minOf(event.endMillis, dayEnd) - dayStart) / 60_000L).toInt()
+            val end = maxOf(rawEnd, minOf(start + 15, 1440)).coerceAtMost(1440)
             Triple(event, start, end)
         }
         .sortedWith(compareBy({ it.second }, { it.third }))
@@ -568,7 +612,10 @@ private fun placeDayEvents(events: List<CalendarEvent>, date: LocalDate): List<P
 
 @Composable
 private fun WeekTimeGrid(
-    state: HomeUiState,
+    selectedDate: LocalDate,
+    today: LocalDate,
+    eventsByDate: Map<LocalDate, List<CalendarEvent>>,
+    writeGranted: Boolean,
     week: List<LocalDate>,
     onSelect: (LocalDate) -> Unit,
     onEventClick: (CalendarEvent) -> Unit,
@@ -579,7 +626,7 @@ private fun WeekTimeGrid(
     val density = LocalDensity.current
     // 首次进入滚到早上 7 点附近（今天在本周时滚到当前时间前一小时）。
     LaunchedEffect(Unit) {
-        val targetHour = if (state.today in week) {
+        val targetHour = if (today in week) {
             (LocalTime.now().hour - 1).coerceIn(0, 23)
         } else {
             7
@@ -639,14 +686,14 @@ private fun WeekTimeGrid(
                 ) {
                     // 选中/今天列淡色底；整点线、半点弱线、列间竖分隔
                     // 按原版时间轴网格画，竖线收圆头。
-                    if (date == state.selectedDate || date == state.today) {
+                    if (date == selectedDate || date == today) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(horizontal = 2.dp, vertical = 4.dp)
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(
-                                    if (date == state.selectedDate) {
+                                    if (date == selectedDate) {
                                         MaterialTheme.colorScheme.primaryContainer
                                             .copy(alpha = 0.22f)
                                     } else {
@@ -691,7 +738,9 @@ private fun WeekTimeGrid(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .pointerInput(date) {
+                            // key 含写权限状态：无权限长按弹授权、授权回来后
+                            // 手势闭包必须重建，否则仍走旧的无权限分支。
+                            .pointerInput(date, writeGranted) {
                                 detectTapGestures(
                                     onTap = { onSelect(date) },
                                     onLongPress = { offset ->
@@ -702,8 +751,10 @@ private fun WeekTimeGrid(
                                 )
                             },
                     )
-                    val placed = remember(state.eventsByDate, date) {
-                        placeDayEvents(state.eventsByDate[date].orEmpty(), date)
+                    // 按当天事件列表记：整表刷新但当天没变时不重排版。
+                    val dayEvents = eventsByDate[date].orEmpty()
+                    val placed = remember(dayEvents, date) {
+                        placeDayEvents(dayEvents, date)
                     }
                     for (item in placed) {
                         val top = HOUR_HEIGHT * (item.startMinute / 60f)
@@ -780,7 +831,7 @@ private fun WeekTimeGrid(
                             }
                         }
                     }
-                    if (date == state.today) {
+                    if (date == today) {
                         val nowMinute = now.hour * 60 + now.minute
                         Box(
                             modifier = Modifier
@@ -835,14 +886,16 @@ private fun eventContentColor(event: CalendarEvent): Color =
  */
 @Composable
 fun YearView(
-    state: HomeUiState,
-    settings: AppSettings,
+    selectedDate: LocalDate,
+    today: LocalDate,
+    yearEventDates: Set<LocalDate>,
+    firstDayOfWeek: DayOfWeek,
     onSelectDay: (LocalDate) -> Unit,
     onOpenMonth: (YearMonth) -> Unit,
     onShiftYear: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val year = state.selectedDate.year
+    val year = selectedDate.year
     Column(modifier = modifier.fillMaxWidth()) {
         // 原版整页左右滑切年；滑动区放导航行，年网格保留竖滚，箭头作入口保留。
         var dragX by remember { mutableStateOf(0f) }
@@ -868,7 +921,7 @@ fun YearView(
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
             )
-            if (year == state.today.year) {
+            if (year == today.year) {
                 Text(
                     text = "今年",
                     fontSize = 11.sp,
@@ -903,12 +956,23 @@ fun YearView(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             items(CalendarDates.yearMonths(year), key = { it.toString() }) { month ->
+                // 参数收窄到本月：选中日变化时只有新旧两个迷你月重组，
+                // 其余 10 个整块跳过（事件日只传本月的日号集合）。
+                val eventDays = remember(yearEventDates, month) {
+                    yearEventDates
+                        .filter { YearMonth.from(it) == month }
+                        .mapTo(mutableSetOf()) { it.dayOfMonth }
+                }
                 MiniMonth(
                     month = month,
-                    today = state.today,
-                    selectedDate = state.selectedDate,
-                    yearEventDates = state.yearEventDates,
-                    firstDayOfWeek = settings.firstDayOfWeek,
+                    todayDay = if (month == YearMonth.from(today)) today.dayOfMonth else -1,
+                    selectedDay = if (month == YearMonth.from(selectedDate)) {
+                        selectedDate.dayOfMonth
+                    } else {
+                        -1
+                    },
+                    eventDays = eventDays,
+                    firstDayOfWeek = firstDayOfWeek,
                     onSelectDay = onSelectDay,
                     onOpenMonth = onOpenMonth,
                 )
@@ -920,10 +984,10 @@ fun YearView(
 @Composable
 private fun MiniMonth(
     month: YearMonth,
-    today: LocalDate,
-    selectedDate: LocalDate,
-    yearEventDates: Set<LocalDate>,
-    firstDayOfWeek: java.time.DayOfWeek,
+    todayDay: Int,
+    selectedDay: Int,
+    eventDays: Set<Int>,
+    firstDayOfWeek: DayOfWeek,
     onSelectDay: (LocalDate) -> Unit,
     onOpenMonth: (YearMonth) -> Unit,
 ) {
@@ -932,8 +996,8 @@ private fun MiniMonth(
     }
     val dark = LocalIsDark.current
     val festivalColor = if (dark) CalendarColors.festivalDark else CalendarColors.festival
-    val isCurrentMonth = month == YearMonth.from(today)
-    val isSelectedMonth = month == YearMonth.from(selectedDate)
+    val isCurrentMonth = todayDay > 0
+    val isSelectedMonth = selectedDay > 0
     val sectionShape = RoundedCornerShape(20.dp)
     Column(
         modifier = Modifier
@@ -1013,8 +1077,8 @@ private fun MiniMonth(
                         )
                         continue
                     }
-                    val isToday = date == today
-                    val isSelected = date == selectedDate
+                    val isToday = date.dayOfMonth == todayDay
+                    val isSelected = date.dayOfMonth == selectedDay
                     val shape = RoundedCornerShape(8.dp)
                     Column(
                         modifier = Modifier
@@ -1076,7 +1140,7 @@ private fun MiniMonth(
                                 .size(3.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (date in yearEventDates) {
+                                    if (date.dayOfMonth in eventDays) {
                                         MaterialTheme.colorScheme.onSurfaceVariant
                                     } else {
                                         Color.Transparent
@@ -1237,7 +1301,7 @@ fun SearchScreen(
                                 events,
                                 key = { "search-${it.eventId}-${it.beginMillis}" },
                             ) { event ->
-                                EventCard(event, onClick = { onEventClick(event) })
+                                EventCard(event, onEventClick = onEventClick)
                             }
                         }
                     }

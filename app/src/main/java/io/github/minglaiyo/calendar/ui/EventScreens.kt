@@ -158,12 +158,17 @@ private fun InfoRow(label: String, value: String) {
 }
 
 @Composable
-private fun ClickRow(label: String, value: String, onClick: () -> Unit) {
+private fun ClickRow(
+    label: String,
+    value: String,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(role = Role.Button, enabled = enabled, onClick = onClick)
             .padding(vertical = 12.dp, horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -176,10 +181,16 @@ private fun ClickRow(label: String, value: String, onClick: () -> Unit) {
         Text(
             value,
             style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurface,
+            color = if (enabled) {
+                MaterialTheme.colorScheme.onSurface
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
             modifier = Modifier.weight(1f),
         )
-        Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 18.sp)
+        if (enabled) {
+            Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 18.sp)
+        }
     }
 }
 
@@ -194,6 +205,7 @@ private fun DateTimeRow(
     timeText: String?,
     onDateClick: () -> Unit,
     onTimeClick: () -> Unit,
+    enabled: Boolean = true,
 ) {
     Row(
         modifier = Modifier
@@ -215,7 +227,7 @@ private fun DateTimeRow(
             modifier = Modifier
                 .weight(1f)
                 .clip(RoundedCornerShape(16.dp))
-                .clickable(role = Role.Button, onClick = onDateClick)
+                .clickable(role = Role.Button, enabled = enabled, onClick = onDateClick)
                 .padding(vertical = 10.dp, horizontal = 8.dp),
         )
         if (timeText != null) {
@@ -225,7 +237,7 @@ private fun DateTimeRow(
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier
                     .clip(RoundedCornerShape(16.dp))
-                    .clickable(role = Role.Button, onClick = onTimeClick)
+                    .clickable(role = Role.Button, enabled = enabled, onClick = onTimeClick)
                     .padding(vertical = 10.dp, horizontal = 12.dp),
             )
         }
@@ -319,8 +331,8 @@ fun EventDetailScreen(
     val detail = state.detail?.takeIf { it.eventId == eventId }
 
     LaunchedEffect(eventId) { viewModel.loadDetail(eventId) }
-    // 保存/删除中锁返回，避免回调把人从别的页面拽走。
-    BackHandler(enabled = !state.saving, onBack = onBack)
+    // 保存/删除中锁返回：始终拦截，saving 时吞掉（enabled=false 是撤拦截、会退应用）。
+    BackHandler { if (!state.saving) onBack() }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -590,7 +602,12 @@ private fun TimePickDialog(
 }
 
 @Composable
-private fun ChoiceChip(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun ChoiceChip(
+    label: String,
+    selected: Boolean,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(percent = 50))
@@ -601,39 +618,50 @@ private fun ChoiceChip(label: String, selected: Boolean, onClick: () -> Unit) {
                     MaterialTheme.colorScheme.surfaceVariant
                 },
             )
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(role = Role.Button, enabled = enabled, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
         Text(
             label,
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-            color = if (selected) {
-                MaterialTheme.colorScheme.onPrimaryContainer
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
+            color = when {
+                !enabled -> MaterialTheme.colorScheme.onSurfaceVariant
+                selected -> MaterialTheme.colorScheme.onPrimaryContainer
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
             },
         )
     }
 }
 
 @Composable
-private fun Stepper(value: Int, min: Int, max: Int, onChange: (Int) -> Unit) {
+private fun Stepper(
+    value: Int,
+    min: Int,
+    max: Int,
+    enabled: Boolean = true,
+    onChange: (Int) -> Unit,
+) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         IconButton(
             onClick = { onChange((value - 1).coerceAtLeast(min)) },
-            enabled = value > min,
+            enabled = enabled && value > min,
         ) { Text("−", fontSize = 20.sp) }
         Text(
             value.toString(),
             style = MaterialTheme.typography.bodyLarge,
             fontWeight = FontWeight.Bold,
+            color = if (enabled) {
+                MaterialTheme.colorScheme.onSurface
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
             modifier = Modifier.width(36.dp),
             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
         )
         IconButton(
             onClick = { onChange((value + 1).coerceAtMost(max)) },
-            enabled = value < max,
+            enabled = enabled && value < max,
         ) { Icon(Icons.Filled.Add, contentDescription = "增加") }
     }
 }
@@ -664,6 +692,8 @@ fun EventEditorScreen(
         ) {
         Column(modifier = Modifier.fillMaxSize()) {
             if (initialDraft == null) {
+                // 加载/报错分支也要拦系统返回回上一页，否则直接退应用。
+                BackHandler(onBack = onBack)
                 ScreenTopBar(title = "编辑事件", onBack = onBack)
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     if (state.loading) {
@@ -687,11 +717,14 @@ fun EventEditorScreen(
             val dirty = draft != initialDraft
             val validationError = draft.validationError()
 
+            // 保存中冻结编辑：控件全禁用（键盘也改不了草稿），不只靠触摸遮罩。
+            val editable = !state.saving
             fun tryBack() {
                 if (state.saving) return
                 if (dirty) confirmDiscard = true else onBack()
             }
-            BackHandler(enabled = !state.saving, onBack = ::tryBack)
+            // 始终拦截：saving 时 tryBack 吞掉返回；enabled=false 会撤拦截退应用。
+            BackHandler(onBack = ::tryBack)
 
             ScreenTopBar(
                 title = if (draft.eventId == null) "新建事件" else "编辑事件",
@@ -699,7 +732,11 @@ fun EventEditorScreen(
                 backEnabled = !state.saving,
             ) {
                 Button(
-                    onClick = { viewModel.save(draft) { id -> onSaved(id, draft) } },
+                    onClick = {
+                        // 冻结快照：落库与详情页实例时刻用同一份草稿。
+                        val snapshot = draft
+                        viewModel.save(snapshot) { id -> onSaved(id, snapshot) }
+                    },
                     enabled = validationError == null && !state.saving,
                     shape = RoundedCornerShape(percent = 50),
                 ) {
@@ -731,6 +768,7 @@ fun EventEditorScreen(
                     OutlinedTextField(
                         value = draft.title,
                         onValueChange = { draft = draft.copy(title = it) },
+                        enabled = editable,
                         label = { Text("标题") },
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),
@@ -751,6 +789,7 @@ fun EventEditorScreen(
                         )
                         Switch(
                             checked = draft.allDay,
+                            enabled = editable,
                             onCheckedChange = { allDay ->
                                 draft = if (allDay) {
                                     val endDate = if (
@@ -793,6 +832,7 @@ fun EventEditorScreen(
                         },
                         onDateClick = { dialog = EditorDialog.START_DATE },
                         onTimeClick = { dialog = EditorDialog.START_TIME },
+                        enabled = editable,
                     )
                     DateTimeRow(
                         label = "结束",
@@ -804,6 +844,7 @@ fun EventEditorScreen(
                         },
                         onDateClick = { dialog = EditorDialog.END_DATE },
                         onTimeClick = { dialog = EditorDialog.END_TIME },
+                        enabled = editable,
                     )
                     val draftTimeZoneId = draft.timeZoneId
                     if (!draft.allDay && draftTimeZoneId != null &&
@@ -826,7 +867,7 @@ fun EventEditorScreen(
                         // RDATE/EXDATE/例外实例等复杂结构：重复不可改，防改坏系列。
                         InfoRow("重复", draft.repeat.summary())
                     } else {
-                        ClickRow("重复", draft.repeat.summary()) {
+                        ClickRow("重复", draft.repeat.summary(), enabled = editable) {
                             dialog = EditorDialog.REPEAT
                         }
                     }
@@ -849,6 +890,7 @@ fun EventEditorScreen(
                                 value = draft.repeat.interval,
                                 min = 1,
                                 max = 99,
+                                enabled = editable && !draft.recurrenceLocked,
                                 onChange = {
                                     draft = draft.copy(
                                         repeat = draft.repeat.copy(interval = it),
@@ -865,17 +907,29 @@ fun EventEditorScreen(
                             modifier = Modifier.padding(vertical = 8.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            ChoiceChip("永不结束", draft.repeat.end == RepeatEnd.NEVER) {
+                            ChoiceChip(
+                                "永不结束",
+                                draft.repeat.end == RepeatEnd.NEVER,
+                                enabled = editable && !draft.recurrenceLocked,
+                            ) {
                                 draft = draft.copy(
                                     repeat = draft.repeat.copy(end = RepeatEnd.NEVER),
                                 )
                             }
-                            ChoiceChip("按次数", draft.repeat.end == RepeatEnd.COUNT) {
+                            ChoiceChip(
+                                "按次数",
+                                draft.repeat.end == RepeatEnd.COUNT,
+                                enabled = editable && !draft.recurrenceLocked,
+                            ) {
                                 draft = draft.copy(
                                     repeat = draft.repeat.copy(end = RepeatEnd.COUNT),
                                 )
                             }
-                            ChoiceChip("按日期", draft.repeat.end == RepeatEnd.UNTIL) {
+                            ChoiceChip(
+                                "按日期",
+                                draft.repeat.end == RepeatEnd.UNTIL,
+                                enabled = editable && !draft.recurrenceLocked,
+                            ) {
                                 draft = draft.copy(
                                     repeat = draft.repeat.copy(
                                         end = RepeatEnd.UNTIL,
@@ -902,6 +956,7 @@ fun EventEditorScreen(
                                     value = draft.repeat.count,
                                     min = 1,
                                     max = 999,
+                                    enabled = editable && !draft.recurrenceLocked,
                                     onChange = {
                                         draft = draft.copy(
                                             repeat = draft.repeat.copy(count = it),
@@ -917,6 +972,7 @@ fun EventEditorScreen(
                             RepeatEnd.UNTIL -> ClickRow(
                                 "截止日期",
                                 draft.repeat.untilDate?.let { formatDate(it) } ?: "未设置",
+                                enabled = editable && !draft.recurrenceLocked,
                             ) { dialog = EditorDialog.UNTIL_DATE }
                             RepeatEnd.NEVER -> Unit
                         }
@@ -958,12 +1014,16 @@ fun EventEditorScreen(
                                         reminders = draft.reminders - reminder,
                                     )
                                 },
+                                enabled = editable,
                             ) {
                                 Icon(Icons.Filled.Close, contentDescription = "移除提醒")
                             }
                         }
                     }
-                    TextButton(onClick = { dialog = EditorDialog.REMINDER }) {
+                    TextButton(
+                        onClick = { dialog = EditorDialog.REMINDER },
+                        enabled = editable,
+                    ) {
                         Icon(Icons.Filled.Add, contentDescription = null, Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("添加提醒")
@@ -975,6 +1035,7 @@ fun EventEditorScreen(
                     OutlinedTextField(
                         value = draft.location,
                         onValueChange = { draft = draft.copy(location = it) },
+                        enabled = editable,
                         label = { Text("地点") },
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),
@@ -990,7 +1051,9 @@ fun EventEditorScreen(
                         listOfNotNull(it.displayName, it.accountName).joinToString(" · ")
                     } ?: "没有可写的日历"
                     if (draft.eventId == null) {
-                        ClickRow("日历", calendarLabel) { dialog = EditorDialog.CALENDAR }
+                        ClickRow("日历", calendarLabel, enabled = editable) {
+                            dialog = EditorDialog.CALENDAR
+                        }
                     } else {
                         // 已有事件禁止换日历（新建+删旧会丢参会人/例外实例）。
                         InfoRow("日历", calendarLabel)
@@ -1026,7 +1089,7 @@ fun EventEditorScreen(
                                         Modifier
                                     },
                                 )
-                                .clickable(role = Role.Button) {
+                                .clickable(role = Role.Button, enabled = editable) {
                                     draft = draft.copy(color = null)
                                 },
                             contentAlignment = Alignment.Center,
@@ -1055,7 +1118,7 @@ fun EventEditorScreen(
                                             Modifier
                                         },
                                     )
-                                    .clickable(role = Role.Button) {
+                                    .clickable(role = Role.Button, enabled = editable) {
                                         draft = draft.copy(color = color)
                                     },
                                 contentAlignment = Alignment.Center,
@@ -1077,6 +1140,7 @@ fun EventEditorScreen(
                     OutlinedTextField(
                         value = draft.description,
                         onValueChange = { draft = draft.copy(description = it) },
+                        enabled = editable,
                         label = { Text("备注") },
                         minLines = 3,
                         shape = RoundedCornerShape(16.dp),
@@ -1147,7 +1211,7 @@ fun EventEditorScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(16.dp))
-                                        .clickable(role = Role.Button) {
+                                        .clickable(role = Role.Button, enabled = editable) {
                                             draft = draft.copy(calendarId = calendar.id)
                                             dialog = EditorDialog.NONE
                                         }
@@ -1194,7 +1258,7 @@ fun EventEditorScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(16.dp))
-                                        .clickable(role = Role.Button) {
+                                        .clickable(role = Role.Button, enabled = editable) {
                                             draft = draft.copy(
                                                 repeat = draft.repeat.copy(
                                                     freq = freq,
@@ -1239,7 +1303,7 @@ fun EventEditorScreen(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(16.dp))
-                                            .clickable(role = Role.Button) {
+                                            .clickable(role = Role.Button, enabled = editable) {
                                                 draft = draft.copy(
                                                     reminders = (draft.reminders + EventReminder(minutes))
                                                         .sortedBy { it.minutes },
@@ -1260,6 +1324,7 @@ fun EventEditorScreen(
                                 ) {
                                     OutlinedTextField(
                                         value = customMinutes,
+                                        enabled = editable,
                                         onValueChange = { value ->
                                             customMinutes = value.filter { it.isDigit() }
                                                 .take(6)
@@ -1285,7 +1350,7 @@ fun EventEditorScreen(
                                                 dialog = EditorDialog.NONE
                                             }
                                         },
-                                        enabled = customMinutes.toIntOrNull() != null,
+                                        enabled = editable && customMinutes.toIntOrNull() != null,
                                         shape = RoundedCornerShape(percent = 50),
                                     ) { Text("添加") }
                                 }
@@ -1313,7 +1378,7 @@ fun EventEditorScreen(
                 )
             }
         }
-        // 保存中盖一层拦截触摸，字段改不了、导航也锁了（BackHandler/返回键）。
+        // 保存中盖一层拦截触摸；键盘靠 editable 禁用控件、返回靠 BackHandler 吞掉。
         if (state.saving) {
             Box(
                 modifier = Modifier

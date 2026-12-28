@@ -191,6 +191,8 @@ object Holidays {
     private fun computeFestivalsOfYear(year: Int): List<Festival> {
         val result = mutableListOf<Festival>()
         // 农历节日：腊八/小年/除夕可能落在次年公历 1 月，故扫前后两个农历年再过滤。
+        // lunarYear 为公历等值农历年（2026 年正月初一即农历 2026 年，
+        // lunarToSolar 内部再换 ICU EXTENDED_YEAR），与公历 year 同口径比较。
         for (lunarYear in year - 1..year) {
             for (festival in lunarFestivals) {
                 val date = LunarCalendar.lunarToSolar(

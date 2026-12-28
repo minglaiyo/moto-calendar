@@ -82,6 +82,7 @@ import io.github.minglaiyo.calendar.domain.SpecialBasis
 import io.github.minglaiyo.calendar.domain.SpecialDay
 import io.github.minglaiyo.calendar.domain.SpecialDays
 import io.github.minglaiyo.calendar.domain.SpecialKind
+import io.github.minglaiyo.calendar.domain.SpecialOccurrence
 import io.github.minglaiyo.calendar.lunar.LunarCalendar
 import io.github.minglaiyo.calendar.reminder.SpecialDayReminder
 import io.github.minglaiyo.calendar.ui.theme.CalendarColors
@@ -154,12 +155,15 @@ fun SpecialDaysScreen(
 
     BackHandler(onBack = onBack)
     val today = LocalDate.now()
+    // decorate-sort：nextOccurrence（农历走 ICU 换算）每条只预计算一次，
+    // 排序比较器与卡片/头部组合都复用结果，不再每次比较、每卡重算。
     val sorted = remember(days, today) {
-        days.sortedWith(
-            compareBy<SpecialDay> {
-                SpecialDays.nextOccurrence(it, today, LunarCalendar::lunarToSolar)?.date
-                    ?: LocalDate.MAX
-            }.thenBy { it.name },
+        days.map { day ->
+            day to SpecialDays.nextOccurrence(day, today, LunarCalendar::lunarToSolar)
+        }.sortedWith(
+            compareBy<Pair<SpecialDay, SpecialOccurrence?>> {
+                it.second?.date ?: LocalDate.MAX
+            }.thenBy { it.first.name },
         )
     }
     // 长按操作底页的目标条目；删除确认目标（居中弹窗）。
@@ -236,10 +240,10 @@ fun SpecialDaysScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     // 大数字头：最近一条还有几天（reminder_list_fragment 头部）。
-                    item { NearestHeader(sorted.first(), today) }
+                    item { NearestHeader(sorted.first().first, sorted.first().second, today) }
                     // 分组列表（ExpandableListView）：组头可折叠，组内按最近排序。
                     for (kind in SpecialKind.entries) {
-                        val group = sorted.filter { it.kind == kind }
+                        val group = sorted.filter { it.first.kind == kind }
                         if (group.isEmpty()) continue
                         val collapsed = kind in collapsedKinds
                         item(key = "group-$kind") {
@@ -276,9 +280,10 @@ fun SpecialDaysScreen(
                             }
                         }
                         if (!collapsed) {
-                            items(group, key = { it.id }) { day ->
+                            items(group, key = { it.first.id }) { (day, next) ->
                                 SpecialDayCard(
                                     day = day,
+                                    next = next,
                                     today = today,
                                     onClick = {
                                         editorSession++
@@ -355,8 +360,7 @@ fun SpecialDaysScreen(
 
 /** 顶部大数字头：最近一条的名称 + 大号剩余天数 + 日期（原版头部排法）。 */
 @Composable
-private fun NearestHeader(day: SpecialDay, today: LocalDate) {
-    val next = SpecialDays.nextOccurrence(day, today, LunarCalendar::lunarToSolar)
+private fun NearestHeader(day: SpecialDay, next: SpecialOccurrence?, today: LocalDate) {
     val left = when {
         day.isCountdown -> SpecialDays.countdownDaysLeft(day, today)
         next != null -> ChronoUnit.DAYS.between(today, next.date)
@@ -505,6 +509,7 @@ private fun SpecialTopBar(
 @Composable
 private fun SpecialDayCard(
     day: SpecialDay,
+    next: SpecialOccurrence?,
     today: LocalDate,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
@@ -565,7 +570,6 @@ private fun SpecialDayCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val next = SpecialDays.nextOccurrence(day, today, LunarCalendar::lunarToSolar)
                 val years = next?.let { SpecialDays.yearsLabel(it) } ?: ""
                 Text(
                     listOf(
@@ -603,7 +607,7 @@ private fun SpecialDayCard(
                     .padding(horizontal = 12.dp, vertical = 6.dp),
             ) {
                 Text(
-                    specialCountdownLabel(day, today),
+                    specialCountdownLabel(day, today, next),
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -614,7 +618,23 @@ private fun SpecialDayCard(
 }
 
 /** 还剩/就是今天/已过文案（列表与议程卡共用）。 */
-internal fun specialCountdownLabel(day: SpecialDay, today: LocalDate): String {
+internal fun specialCountdownLabel(day: SpecialDay, today: LocalDate): String =
+    specialCountdownLabel(
+        day,
+        today,
+        if (day.isCountdown) {
+            null
+        } else {
+            SpecialDays.nextOccurrence(day, today, LunarCalendar::lunarToSolar)
+        },
+    )
+
+/** 同上，但复用调用方已预计算的下一次发生，不再重算（列表卡片用）。 */
+private fun specialCountdownLabel(
+    day: SpecialDay,
+    today: LocalDate,
+    next: SpecialOccurrence?,
+): String {
     if (day.isCountdown) {
         val left = SpecialDays.countdownDaysLeft(day, today) ?: return ""
         return when {
@@ -623,9 +643,8 @@ internal fun specialCountdownLabel(day: SpecialDay, today: LocalDate): String {
             else -> "已过 ${-left} 天"
         }
     }
-    val next = SpecialDays.nextOccurrence(day, today, LunarCalendar::lunarToSolar)
-        ?: return ""
-    val left = ChronoUnit.DAYS.between(today, next.date)
+    val occurrence = next ?: return ""
+    val left = ChronoUnit.DAYS.between(today, occurrence.date)
     return if (left == 0L) "就是今天" else "还有 $left 天"
 }
 
@@ -655,32 +674,33 @@ private fun SpecialDayEditor(
     var name by remember { mutableStateOf(initial?.name ?: "") }
     var basis by remember { mutableStateOf(initial?.basis ?: SpecialBasis.SOLAR) }
     // 以所选公历日期为锚：农历月日由它换算存下（编辑已有条目时先还原锚点日）。
-    var anchorDate by remember {
-        mutableStateOf(
-            initial?.let { day ->
-                // 农历基准的锚点须还原到农历月日对应的公历日，
-                // 否则打开编辑器直接保存会把农历日期改掉。
-                if (day.basis == SpecialBasis.LUNAR) {
-                    LunarCalendar.lunarToSolar(
-                        day.lunarYear ?: day.year ?: LocalDate.now().year,
-                        day.lunarMonth,
-                        day.lunarDay,
-                        day.lunarLeap,
-                    ) ?: SpecialDays.solarInYear(
-                        day.year ?: LocalDate.now().year,
-                        day.month,
-                        day.day,
-                    )
-                } else {
-                    SpecialDays.solarInYear(
-                        day.year ?: LocalDate.now().year,
-                        day.month,
-                        day.day,
-                    )
-                }
-            } ?: LocalDate.now(),
-        )
+    // initialAnchorDate 记打开时的锚点：用户没改日期时保存原样保留已存的
+    // 公历/农历两套字段，不由锚点重算（见 buildDraft）。
+    val initialAnchorDate = remember {
+        initial?.let { day ->
+            // 农历基准的锚点须还原到农历月日对应的公历日，
+            // 否则打开编辑器直接保存会把农历日期改掉。
+            if (day.basis == SpecialBasis.LUNAR) {
+                LunarCalendar.lunarToSolar(
+                    day.lunarYear ?: day.year ?: LocalDate.now().year,
+                    day.lunarMonth,
+                    day.lunarDay,
+                    day.lunarLeap,
+                ) ?: SpecialDays.solarInYear(
+                    day.year ?: LocalDate.now().year,
+                    day.month,
+                    day.day,
+                )
+            } else {
+                SpecialDays.solarInYear(
+                    day.year ?: LocalDate.now().year,
+                    day.month,
+                    day.day,
+                )
+            }
+        } ?: LocalDate.now()
     }
+    var anchorDate by remember { mutableStateOf(initialAnchorDate) }
     var rememberYear by remember { mutableStateOf(initial?.year != null) }
     val defaultSettings by SettingsStore.state.collectAsStateWithLifecycle()
     var remindDaysBefore by remember {
@@ -708,45 +728,67 @@ private fun SpecialDayEditor(
         anchorDate.isAfter(LocalDate.now())
     val canSave = name.isNotBlank() && !futureBirthday
 
+    // 用户是否改过日期：改回打开时的锚点视为没改。
+    val dateEdited = anchorDate != initialAnchorDate
+
     fun buildDraft(): SpecialDay {
         val isCountdown = kind == SpecialKind.COUNTDOWN
+        // 编辑已有条目且日期没动过：公历/农历两套字段原样保留，只改用户
+        // 动过的其它项。锚点只是当年/当前年的还原（不记年份用当前年拼、
+        // 2 月 29 日平年钳 28 日、农历三十遇廿九月钳廿九、双提醒农历字段
+        // 与今年公历日对应不上），由它全重算会悄悄挪走没改的那套日期。
+        // 用户改了日期（或新建）才两套都由所选日推算，与新建流程一致。
+        val stored = if (dateEdited) null else initial
+        // 年份同理：原有年份时保留原 year/lunarYear（农历腊月锚点落在
+        // 次年公历 1 月，由锚点取年会把起始年改掉一年）；原不记年份、
+        // 这次打开记年份开关（或转倒计时）时才由锚点取年。
+        val storedYear = stored?.year
         return SpecialDay(
             id = initial?.id ?: 0L,
             kind = kind,
             name = name.trim(),
             basis = if (isCountdown) SpecialBasis.SOLAR else basis,
-            year = if (isCountdown || rememberYear) anchorDate.year else null,
-            month = anchorDate.monthValue,
-            day = anchorDate.dayOfMonth,
-            lunarMonth = anchorLunar.month,
-            lunarDay = anchorLunar.day,
-            lunarLeap = anchorLunar.isLeapMonth,
-            lunarYear = if (!isCountdown && rememberYear) anchorLunar.year else null,
+            year = when {
+                isCountdown -> storedYear ?: anchorDate.year
+                !rememberYear -> null
+                else -> storedYear ?: anchorDate.year
+            },
+            month = stored?.month ?: anchorDate.monthValue,
+            day = stored?.day ?: anchorDate.dayOfMonth,
+            lunarMonth = stored?.lunarMonth ?: anchorLunar.month,
+            lunarDay = stored?.lunarDay ?: anchorLunar.day,
+            lunarLeap = stored?.lunarLeap ?: anchorLunar.isLeapMonth,
+            lunarYear = when {
+                isCountdown || !rememberYear -> null
+                storedYear != null -> stored?.lunarYear
+                else -> anchorLunar.year
+            },
             remindDaysBefore = remindDaysBefore,
             remindMinuteOfDay = remindTime.hour * 60 + remindTime.minute,
             note = note.trim(),
         )
     }
+    val draft = buildDraft()
 
-    // 未保存修改判定：与打开时的初值逐项比，返回时先确认放弃（原版逻辑）。
-    val dirty = kind != (initial?.kind ?: initialKind) ||
-        name != (initial?.name ?: "") ||
-        basis != (initial?.basis ?: SpecialBasis.SOLAR) ||
-        rememberYear != (initial?.year != null) ||
-        note != (initial?.note ?: "") ||
-        remindDaysBefore !=
-        (initial?.remindDaysBefore ?: defaultSettings.specialRemindDaysBefore) ||
-        remindTime != (initial?.let {
-            LocalTime.of(it.remindMinuteOfDay / 60, it.remindMinuteOfDay % 60)
-        } ?: LocalTime.of(
-            defaultSettings.specialRemindMinuteOfDay / 60,
-            defaultSettings.specialRemindMinuteOfDay % 60,
-        )) ||
-        (initial != null && buildDraft().let { draft ->
-            draft.month != initial.month || draft.day != initial.day ||
-                draft.year != initial.year
-        }) ||
-        (initial == null && anchorDate != LocalDate.now())
+    // 未保存修改判定：返回时先确认放弃（原版逻辑）。编辑已有条目时
+    // draft 与 initial 全字段比（含农历月日/闰月/lunarYear）：没动过
+    // draft 与 initial 完全相等，不假 dirty；只改基准/开关等也会被比出。
+    // 新建保持原判定：任一项偏离打开时的初值即 dirty。
+    val dirty = if (initial != null) {
+        draft != initial
+    } else {
+        kind != initialKind ||
+            name.isNotEmpty() ||
+            basis != SpecialBasis.SOLAR ||
+            rememberYear ||
+            note.isNotEmpty() ||
+            remindDaysBefore != defaultSettings.specialRemindDaysBefore ||
+            remindTime != LocalTime.of(
+                defaultSettings.specialRemindMinuteOfDay / 60,
+                defaultSettings.specialRemindMinuteOfDay % 60,
+            ) ||
+            dateEdited
+    }
 
     fun requestBack() {
         if (dirty) showDiscardConfirm = true else onBack()
@@ -857,10 +899,13 @@ private fun SpecialDayEditor(
                     }
                     ClickRow(
                         label = if (kind == SpecialKind.COUNTDOWN) "目标日" else "日期",
-                        value = "${anchorDate.year}年${anchorDate.monthValue}月" +
-                            "${anchorDate.dayOfMonth}日 · 农历" +
-                            LunarCalendar.monthName(anchorLunar.month, anchorLunar.isLeapMonth) +
-                            LunarCalendar.dayName(anchorLunar.day),
+                        // draft 的两套字段：未改日期时是已存值（不记年份的
+                        // 2 月 29 日/农历三十、双提醒的农历日都按存的显示，
+                        // 年份不记时借锚点年份占位），改了日期即所选日推算值。
+                        value = "${draft.year ?: anchorDate.year}年${draft.month}月" +
+                            "${draft.day}日 · 农历" +
+                            LunarCalendar.monthName(draft.lunarMonth, draft.lunarLeap) +
+                            LunarCalendar.dayName(draft.lunarDay),
                         onClick = { sheet = "date" },
                     )
                     if (futureBirthday) {

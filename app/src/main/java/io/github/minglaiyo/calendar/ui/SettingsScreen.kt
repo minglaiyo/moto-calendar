@@ -2,6 +2,7 @@ package io.github.minglaiyo.calendar.ui
 
 import android.Manifest
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -56,11 +57,15 @@ import io.github.minglaiyo.calendar.domain.NightMode
 import io.github.minglaiyo.calendar.domain.firstDayLabel
 import io.github.minglaiyo.calendar.domain.reminderLabel
 import io.github.minglaiyo.calendar.widget.WidgetUpdater
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
 import java.time.ZoneId
 
 /**
@@ -85,6 +90,8 @@ fun SettingsScreen(
     var showSpecialTimePicker by remember { mutableStateOf(false) }
     var choiceDialog by remember { mutableStateOf<String?>(null) }
     var widgetRefreshJob by remember { mutableStateOf<Job?>(null) }
+
+    BackHandler { if (!busy) onBack() }
 
     fun reloadCalendars() {
         scope.launch {
@@ -124,30 +131,36 @@ fun SettingsScreen(
         }
         busy = true
         scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                val text = runCatching {
-                    context.contentResolver.openInputStream(uri)?.use { input ->
-                        input.readBytes().toString(Charsets.UTF_8)
-                    }
-                }.getOrNull()
-                if (text == null) {
-                    null
-                } else {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val text = context.contentResolver.openInputStream(uri)?.use { input ->
+                        readIcsText(input)
+                    } ?: throw IOException("无法打开文件")
                     repository.importIcsEvents(Ics.parse(text), calendarId)
                 }
-            }
-            busy = false
-            if (result == null) {
-                Toast.makeText(context, "读取文件失败", Toast.LENGTH_LONG).show()
-            } else {
                 Toast.makeText(
                     context,
                     "导入 ${result.imported} 条，跳过重复 ${result.skipped} 条" +
                         if (result.failed > 0) "，失败 ${result.failed} 条" else "",
                     Toast.LENGTH_LONG,
                 ).show()
-                onDataChanged()
-                WidgetUpdater.refreshAll(context)
+                runCatching {
+                    onDataChanged()
+                    WidgetUpdater.refreshAll(context)
+                }
+            } catch (e: IcsTooLargeException) {
+                Toast.makeText(
+                    context,
+                    "文件过大（超过 ${MAX_ICS_BYTES / 1024 / 1024}MB），无法导入",
+                    Toast.LENGTH_LONG,
+                ).show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Toast.makeText(context, "导入失败：文件可能已损坏或无法读取", Toast.LENGTH_LONG)
+                    .show()
+            } finally {
+                busy = false
             }
         }
     }
@@ -158,22 +171,23 @@ fun SettingsScreen(
         if (uri == null) return@rememberLauncherForActivityResult
         busy = true
         scope.launch {
-            val count = withContext(Dispatchers.IO) {
-                val events = repository.queryAllEventsForExport()
-                val text = Ics.generate(events)
-                val written = runCatching {
-                    context.contentResolver.openOutputStream(uri)?.use { output ->
-                        output.write(text.toByteArray(Charsets.UTF_8))
-                    } != null
-                }.getOrDefault(false)
-                if (written) events.size else -1
+            try {
+                val count = withContext(Dispatchers.IO) {
+                    val events = repository.queryAllEventsForExport()
+                    val text = Ics.generate(events)
+                    val output = context.contentResolver.openOutputStream(uri)
+                        ?: throw IOException("无法打开文件")
+                    output.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+                    events.size
+                }
+                Toast.makeText(context, "已导出 $count 条事件", Toast.LENGTH_LONG).show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Toast.makeText(context, "导出失败", Toast.LENGTH_LONG).show()
+            } finally {
+                busy = false
             }
-            busy = false
-            Toast.makeText(
-                context,
-                if (count >= 0) "已导出 $count 条事件" else "导出失败",
-                Toast.LENGTH_LONG,
-            ).show()
         }
     }
 
@@ -189,7 +203,7 @@ fun SettingsScreen(
                     .padding(start = 8.dp, end = 16.dp, top = 16.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onBack) {
+                IconButton(onClick = onBack, enabled = !busy) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                 }
                 Text(
@@ -546,4 +560,23 @@ private fun OptionRow(label: String, value: String, onClick: () -> Unit) {
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+}
+
+/** ics 导入上限：选择器含 */*，大文件整读进内存会 OOM，流式读超限即停。 */
+private const val MAX_ICS_BYTES = 10 * 1024 * 1024
+
+private class IcsTooLargeException : Exception()
+
+private fun readIcsText(input: InputStream): String {
+    val out = ByteArrayOutputStream()
+    val buffer = ByteArray(8192)
+    var total = 0
+    while (true) {
+        val read = input.read(buffer)
+        if (read < 0) break
+        total += read
+        if (total > MAX_ICS_BYTES) throw IcsTooLargeException()
+        out.write(buffer, 0, read)
+    }
+    return out.toByteArray().toString(Charsets.UTF_8)
 }

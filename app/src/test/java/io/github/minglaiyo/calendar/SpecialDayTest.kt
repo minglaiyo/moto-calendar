@@ -7,6 +7,7 @@ import io.github.minglaiyo.calendar.domain.SpecialKind
 import java.time.LocalDate
 import java.time.LocalDateTime
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -163,6 +164,42 @@ class SpecialDayTest {
                 fakeLunarToSolar,
             ),
         )
+    }
+
+    @Test
+    fun legacyExtendedLunarYearMigratesOnDecode() {
+        // 旧版落盘：lunarYear 存的是 ICU EXTENDED_YEAR（1990 农历年 = 4627）。
+        val legacyText = SpecialDays.encode(listOf(birthday(lunarYear = 1990)))
+            .removeSuffix("|1990") + "|4627"
+        assertTrue(SpecialDays.needsLunarYearMigration(legacyText))
+        val decoded = SpecialDays.decode(legacyText)
+        assertEquals(1990, decoded[0].lunarYear)
+        // 归一化后重新落盘写公历等值年，不再需要迁移。
+        val migratedText = SpecialDays.encode(decoded)
+        assertTrue(migratedText.endsWith("|1990"))
+        assertFalse(SpecialDays.needsLunarYearMigration(migratedText))
+        // 正常年份不触发迁移、原样保留。
+        val normalText = SpecialDays.encode(listOf(birthday(lunarYear = 2026)))
+        assertFalse(SpecialDays.needsLunarYearMigration(normalText))
+        assertEquals(2026, SpecialDays.decode(normalText)[0].lunarYear)
+    }
+
+    @Test
+    fun legacyExtendedLunarYearAgeNotNegative() {
+        // 内存里仍是旧 EXTENDED 值时，农历发生年龄也按归一化后的起始年算。
+        val day = birthday(
+            basis = SpecialBasis.LUNAR,
+            lunarMonth = 1,
+            lunarDay = 1,
+            lunarYear = 4627,
+        )
+        val occurrences = SpecialDays.occurrencesInYear(day, 2027, fakeLunarToSolar)
+        assertEquals(1, occurrences.size)
+        assertEquals(LocalDate.of(2027, 2, 1), occurrences[0].date)
+        assertEquals(37, occurrences[0].years)
+        assertEquals("37岁", SpecialDays.yearsLabel(occurrences[0]))
+        // encode 同样归一化，不把旧口径写回去。
+        assertTrue(SpecialDays.encode(listOf(day)).endsWith("|1990"))
     }
 
     @Test

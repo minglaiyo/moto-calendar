@@ -1,5 +1,6 @@
 package io.github.minglaiyo.calendar.domain
 
+import io.github.minglaiyo.calendar.lunar.LunarCalendar
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
@@ -35,7 +36,11 @@ data class SpecialDay(
     val lunarMonth: Int,
     val lunarDay: Int,
     val lunarLeap: Boolean,
-    /** 起始农历年（农历发生的年龄/周年按此算，与公历起始年可能差一年）。 */
+    /**
+     * 起始农历年，公历等值口径（农历发生的年龄/周年按此算，
+     * 与公历起始年可能差一年）。旧版误存的 ICU EXTENDED_YEAR 值（>3000）
+     * 在 decode/encode/推算时统一归一化，见 LunarCalendar.normalizeStoredLunarYear。
+     */
     val lunarYear: Int? = null,
     val remindDaysBefore: Int = 0,
     val remindMinuteOfDay: Int = 9 * 60,
@@ -91,11 +96,15 @@ object SpecialDays {
             lunarToSolar(year, day.lunarMonth, day.lunarDay, day.lunarLeap)?.let { date ->
                 // 农历年末可能落到次年公历 1 月，仍算该农历年的这次；
                 // 年龄按起始农历年算（春节前出生时与公历起始年差一年）。
+                // 起始农历年先归一化：内存里若还是旧 EXTENDED 值，年龄不为负。
+                val startLunarYear = day.lunarYear
+                    ?.let { LunarCalendar.normalizeStoredLunarYear(it) }
+                    ?: day.year
                 result += SpecialOccurrence(
                     day,
                     date,
                     lunar = true,
-                    years = (day.lunarYear ?: day.year)?.let { year - it },
+                    years = startLunarYear?.let { year - it },
                 )
             }
         }
@@ -239,9 +248,25 @@ object SpecialDays {
             day.remindDaysBefore.toString(),
             day.remindMinuteOfDay.toString(),
             escape(day.note),
-            day.lunarYear?.toString() ?: "",
+            // 落盘只写公历等值农历年：内存里是旧 EXTENDED 值时，
+            // 这次保存即完成迁移，不把旧口径再写回去。
+            day.lunarYear
+                ?.let { LunarCalendar.normalizeStoredLunarYear(it).toString() }
+                ?: "",
         ).joinToString("|")
     }
+
+    /**
+     * 已落盘文本里是否还有旧版误存的 EXTENDED 农历年（第 14 字段 >3000），
+     * 供存储层在读取时判断要不要把归一化结果写回、一次性完成迁移。
+     */
+    fun needsLunarYearMigration(text: String): Boolean =
+        text.lineSequence().any { line ->
+            val parts = line.split("|")
+            parts.size == 14 &&
+                (parts[13].toIntOrNull()
+                    ?.let { LunarCalendar.isLegacyExtendedYear(it) } == true)
+        }
 
     /** 解析失败的行跳过（存储损坏时不拖垮整表）。 */
     fun decode(text: String): List<SpecialDay> {
@@ -264,7 +289,10 @@ object SpecialDays {
                     remindDaysBefore = parts[10].toInt(),
                     remindMinuteOfDay = parts[11].toInt(),
                     note = unescape(parts[12]),
-                    lunarYear = parts[13].toIntOrNull(),
+                    // 读取即归一化：旧版落盘的 EXTENDED 农历年减偏移，
+                    // 正常年份原样保留。
+                    lunarYear = parts[13].toIntOrNull()
+                        ?.let { LunarCalendar.normalizeStoredLunarYear(it) },
                 )
             }.getOrNull()
         }.toList()

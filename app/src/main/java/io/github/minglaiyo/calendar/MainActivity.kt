@@ -11,23 +11,6 @@ import io.github.minglaiyo.calendar.reminder.SpecialDayReminder
 import io.github.minglaiyo.calendar.ui.HomeScreen
 import io.github.minglaiyo.calendar.ui.theme.MotoCalendarTheme
 import io.github.minglaiyo.calendar.widget.WidgetUpdater
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-
-/**
- * UI 数据刷新信号：应用回到前台（或外部数据可能已变）时递增。
- * HomeScreen 收集 [ticks]（跳过首个值）后调用 viewModel.refresh()，
- * 这样在其它应用改了系统日历、回来就能看到新数据，不用重启。
- */
-object UiRefreshSignal {
-    private val _ticks = MutableStateFlow(0L)
-    val ticks: StateFlow<Long> = _ticks.asStateFlow()
-
-    fun requestRefresh() {
-        _ticks.value += 1
-    }
-}
 
 class MainActivity : ComponentActivity() {
 
@@ -58,7 +41,7 @@ class MainActivity : ComponentActivity() {
         }
         // 回到前台：特殊日闹钟重排（改过系统时间/权限等自愈）、
         // 小部件刷新，并通知 UI 重新拉数据。放后台线程，不卡首帧。
-        UiRefreshSignal.requestRefresh()
+        // UI 刷新由 HomeScreen 的 ON_RESUME 观察者调 viewModel.onResume()。
         val appContext = applicationContext
         Thread {
             try {

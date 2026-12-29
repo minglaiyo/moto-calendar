@@ -51,8 +51,13 @@ object Backup {
      */
     fun decode(text: String): Content? {
         if (!text.endsWith("\n")) return null
-        val lines = text.removePrefix("\uFEFF").lineSequence().toList()
-        if (lines.size < 4) return null
+        // 按 \n 切分保留末尾空段：encode 恒为
+        // 头/settings/标记/(特殊日行或空行)/末尾换行，至少 5 段；
+        // 只剩到标记（4 段）是截断，不能当空表解。
+        val lines = text.removePrefix("\uFEFF")
+            .split("\n")
+            .map { it.removeSuffix("\r") }
+        if (lines.size < 5 || lines.last().isNotEmpty()) return null
         if (lines[0].trim() != HEADER) return null
         if (lines[2].trim() != "special-days") return null
         val parts = lines[1].split("|")

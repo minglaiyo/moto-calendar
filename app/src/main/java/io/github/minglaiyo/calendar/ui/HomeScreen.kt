@@ -43,7 +43,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -633,31 +632,6 @@ fun HomeScreen(
                 onNavigate = stableNavigate,
                 onSetViewMode = stableSetViewMode,
             )
-            if (state.viewMode == CalendarViewMode.WEEK) {
-                SelectedDaySummary(
-                    selectedDate = state.selectedDate,
-                    today = state.today,
-                    showAlmanac = settings.showAlmanac,
-                    onAlmanacClick = stableOpenAlmanac,
-                    modifier = Modifier.padding(horizontal = 20.dp),
-                )
-                WeekView(
-                    selectedDate = state.selectedDate,
-                    today = state.today,
-                    eventsByDate = state.eventsByDate,
-                    firstDayOfWeek = settings.firstDayOfWeek,
-                    showWeekNumber = settings.showWeekNumber,
-                    showLunar = settings.showLunar,
-                    showFestival = settings.showFestival,
-                    writeGranted = state.writeGranted,
-                    onSelect = stableSelectDate,
-                    onShiftWeek = stableShiftWeek,
-                    onEventClick = stableOpenEventHome,
-                    onCreateAt = stableCreateAt,
-                    modifier = Modifier.weight(1f),
-                )
-                return@Column
-            }
             if (state.viewMode == CalendarViewMode.AGENDA) {
                 Agenda(
                     selectedDate = state.selectedDate,

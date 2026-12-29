@@ -15,8 +15,6 @@ android {
         versionCode = 1
         versionName = "0.1.0"
 
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-
         // 只保留 arm64-v8a（用户 2026-12-27 定）。
         ndk {
             abiFilters += "arm64-v8a"
@@ -80,13 +78,8 @@ dependencies {
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
     implementation(libs.compose.ui.graphics)
-    implementation(libs.compose.ui.tooling.preview)
     implementation(libs.compose.material3)
     implementation(libs.compose.material.icons)
 
     testImplementation(libs.junit)
-
-    // 让 testInstrumentationRunner 指向的类真实存在（阶段 0 暂无 androidTest 用例）。
-    androidTestImplementation(libs.androidx.junit)
-    androidTestImplementation(libs.androidx.espresso.core)
 }

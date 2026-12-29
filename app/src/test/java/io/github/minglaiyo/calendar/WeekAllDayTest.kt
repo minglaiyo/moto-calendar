@@ -1,8 +1,7 @@
 package io.github.minglaiyo.calendar
 
 import io.github.minglaiyo.calendar.data.CalendarEvent
-import io.github.minglaiyo.calendar.ui.distinctWeekEvents
-import io.github.minglaiyo.calendar.ui.weekAllDayDates
+import io.github.minglaiyo.calendar.ui.allDayNominalDates
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
@@ -10,7 +9,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-class WeekAllDayTest {
+class AllDayNominalTest {
 
     private val shanghai: ZoneId = ZoneId.of("Asia/Shanghai")
 
@@ -32,7 +31,7 @@ class WeekAllDayTest {
         val begin = LocalDate.of(2026, 12, 1).atStartOfDay(ZoneOffset.UTC)
             .toInstant().toEpochMilli()
         val e = event(begin, begin + 86_400_000L)
-        assertEquals(listOf(LocalDate.of(2026, 12, 1)), weekAllDayDates(e, shanghai))
+        assertEquals(listOf(LocalDate.of(2026, 12, 1)), allDayNominalDates(e, shanghai))
     }
 
     @Test
@@ -43,7 +42,7 @@ class WeekAllDayTest {
             .toInstant().toEpochMilli()
         assertEquals(
             listOf(LocalDate.of(2026, 12, 5), LocalDate.of(2026, 12, 6)),
-            weekAllDayDates(event(begin, end), shanghai),
+            allDayNominalDates(event(begin, end), shanghai),
         )
     }
 
@@ -51,14 +50,14 @@ class WeekAllDayTest {
     fun timedAndMultiDayPartialEventsStayOnTimeline() {
         val day = LocalDate.of(2026, 12, 1)
         val nine = day.atTime(9, 0).atZone(shanghai).toInstant().toEpochMilli()
-        assertNull(weekAllDayDates(event(nine, nine + 3_600_000L), shanghai))
+        assertNull(allDayNominalDates(event(nine, nine + 3_600_000L), shanghai))
         // 周一 09:00 到周三 17:00 的跨天定时事件不归全天。
         val wedEnd = day.plusDays(2).atTime(17, 0).atZone(shanghai)
             .toInstant().toEpochMilli()
-        assertNull(weekAllDayDates(event(nine, wedEnd), shanghai))
+        assertNull(allDayNominalDates(event(nine, wedEnd), shanghai))
         // 08:00 开始但只有 8 小时，不是整天。
         val eight = day.atTime(8, 0).atZone(shanghai).toInstant().toEpochMilli()
-        assertNull(weekAllDayDates(event(eight, eight + 8 * 3_600_000L), shanghai))
+        assertNull(allDayNominalDates(event(eight, eight + 8 * 3_600_000L), shanghai))
     }
 
     @Test
@@ -66,16 +65,6 @@ class WeekAllDayTest {
         val begin = LocalDate.of(2026, 12, 3).atStartOfDay(ZoneOffset.UTC)
             .toInstant().toEpochMilli()
         val e = event(begin, begin + 86_400_000L, allDay = true)
-        assertEquals(listOf(LocalDate.of(2026, 12, 3)), weekAllDayDates(e, shanghai))
-    }
-
-    @Test
-    fun duplicateSubscriptionsDrawnOnce() {
-        val begin = LocalDate.of(2026, 12, 5).atStartOfDay(ZoneOffset.UTC)
-            .toInstant().toEpochMilli()
-        val a = event(begin, begin + 86_400_000L)
-        val b = a.copy(eventId = 2L)
-        val c = a.copy(eventId = 3L, title = "另一个节日")
-        assertEquals(listOf(a, c), distinctWeekEvents(listOf(a, b, c)))
+        assertEquals(listOf(LocalDate.of(2026, 12, 3)), allDayNominalDates(e, shanghai))
     }
 }

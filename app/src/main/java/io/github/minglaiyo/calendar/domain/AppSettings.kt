@@ -22,9 +22,9 @@ data class AppSettings(
     val showAlmanac: Boolean = true,
     /** 节日/节气小字与议程节日卡、休·班角标。 */
     val showFestival: Boolean = true,
-    /** 月视图左侧周数与周视图标题周数。 */
+    /** 月视图左侧周数。 */
     val showWeekNumber: Boolean = true,
-    /** 周起始日（月/周/年视图与小部件统一）。 */
+    /** 周起始日（月/年视图与小部件统一）。 */
     val firstDayOfWeek: DayOfWeek = DayOfWeek.SUNDAY,
     /** 新建事件默认提醒提前分钟；-1 = 不提醒。 */
     val defaultReminderMinutes: Int = 15,

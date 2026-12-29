@@ -6,7 +6,7 @@ import java.time.YearMonth
 import java.time.temporal.WeekFields
 
 /**
- * 月/周网格的纯日期数学。周起始默认周日（与原版截图一致），
+ * 月网格/周条的纯日期数学。周起始默认周日（与原版截图一致），
  * 设置项在阶段 5 再开放调整；这里把 firstDayOfWeek 做成参数预留。
  */
 object CalendarDates {

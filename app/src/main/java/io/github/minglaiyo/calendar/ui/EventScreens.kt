@@ -1,7 +1,5 @@
 package io.github.minglaiyo.calendar.ui
 
-import android.content.Intent
-import android.provider.CalendarContract
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,7 +14,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,20 +23,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DatePicker
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -48,9 +37,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TimePicker
-import androidx.compose.material3.rememberDatePickerState
-import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,15 +47,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.github.minglaiyo.calendar.data.EventDetail
 import io.github.minglaiyo.calendar.domain.ConflictSlot
 import io.github.minglaiyo.calendar.domain.EventDraft
 import io.github.minglaiyo.calendar.domain.EventReminder
@@ -79,706 +62,11 @@ import io.github.minglaiyo.calendar.domain.RepeatFreq
 import io.github.minglaiyo.calendar.domain.formatDate
 import io.github.minglaiyo.calendar.domain.reminderLabel
 import io.github.minglaiyo.calendar.ui.theme.CalendarColors
-import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
-import java.time.ZoneOffset
-import java.time.format.DateTimeFormatter
 
-private val EVENT_COLORS: List<Int> = listOf(
-    0xFFE53935, 0xFFFB8C00, 0xFFF9A825, 0xFF9EC73D, 0xFF43A047,
-    0xFF00ACC1, 0xFF1E88E5, 0xFF5E35B1, 0xFFD81B60, 0xFF6D4C41, 0xFF757575,
-).map { it.toInt() }
-
-private val TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
-
-/** 参会人状态文案（原始值见 CalendarContract.Attendees 的状态常量）。 */
-/** 冲突条目时间文案：全天事件写「全天」，定时写系统时区的起止时刻（跨日带日期）。 */
-private fun conflictRangeLabel(slot: ConflictSlot): String {
-    if (slot.allDay) return "全天"
-    val zone = ZoneId.systemDefault()
-    val start = Instant.ofEpochMilli(slot.startMillis).atZone(zone)
-    val end = Instant.ofEpochMilli(slot.endMillis).atZone(zone)
-    return if (start.toLocalDate() == end.toLocalDate()) {
-        "%02d:%02d–%02d:%02d".format(
-            start.hour,
-            start.minute,
-            end.hour,
-            end.minute,
-        )
-    } else {
-        "%d/%d %02d:%02d–%d/%d %02d:%02d".format(
-            start.monthValue,
-            start.dayOfMonth,
-            start.hour,
-            start.minute,
-            end.monthValue,
-            end.dayOfMonth,
-            end.hour,
-            end.minute,
-        )
-    }
-}
-
-/** 备注里字面 \n / \r\n（同步或导入写入的转义）显示时转真换行。 */
-private fun unescapeLiteralNewlines(text: String): String =
-    text.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\r", "\n")
-
-private fun attendeeStatusLabel(status: Int): String = when (status) {
-    CalendarContract.Attendees.ATTENDEE_STATUS_ACCEPTED -> "已接受"
-    CalendarContract.Attendees.ATTENDEE_STATUS_DECLINED -> "已拒绝"
-    CalendarContract.Attendees.ATTENDEE_STATUS_INVITED -> "已邀请"
-    CalendarContract.Attendees.ATTENDEE_STATUS_TENTATIVE -> "暂定"
-    CalendarContract.Attendees.ATTENDEE_STATUS_NONE -> "未回复"
-    else -> "状态 ${status}"
-}
-
-/**
- * 编辑器常用时区（时区 id to 城市名）；系统时区与事件原时区在选择页另行置顶，
- * 不靠这张表覆盖全部时区。
- */
-private val COMMON_TIME_ZONES: List<Pair<String, String>> = listOf(
-    "Asia/Shanghai" to "上海（中国）",
-    "Asia/Hong_Kong" to "香港",
-    "Asia/Taipei" to "台北",
-    "Asia/Tokyo" to "东京",
-    "Asia/Seoul" to "首尔",
-    "Asia/Singapore" to "新加坡",
-    "Asia/Bangkok" to "曼谷",
-    "Asia/Kolkata" to "加尔各答（印度）",
-    "Asia/Dubai" to "迪拜",
-    "Europe/London" to "伦敦",
-    "Europe/Paris" to "巴黎",
-    "Europe/Berlin" to "柏林",
-    "Europe/Moscow" to "莫斯科",
-    "America/New_York" to "纽约",
-    "America/Chicago" to "芝加哥",
-    "America/Denver" to "丹佛",
-    "America/Los_Angeles" to "洛杉矶",
-    "America/Toronto" to "多伦多",
-    "America/Sao_Paulo" to "圣保罗",
-    "Australia/Sydney" to "悉尼",
-    "Pacific/Auckland" to "奥克兰",
-    "UTC" to "世界协调时",
-)
-
-/** 顶栏：返回 + 标题 + 右侧操作，全圆角无直角。 */
-@Composable
-private fun ScreenTopBar(
-    title: String,
-    onBack: () -> Unit,
-    backEnabled: Boolean = true,
-    actions: @Composable () -> Unit = {},
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 8.dp, end = 16.dp, top = 16.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        IconButton(onClick = onBack, enabled = backEnabled) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-        }
-        Text(
-            text = title,
-            fontSize = 22.sp,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.weight(1f),
-        )
-        actions()
-    }
-}
-
-@Composable
-private fun SectionCard(content: @Composable () -> Unit) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(28.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
-            content()
-        }
-    }
-}
-
-@Composable
-private fun InfoRow(label: String, value: String) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.width(72.dp),
-        )
-        Text(
-            value,
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.weight(1f),
-        )
-    }
-}
-
-@Composable
-private fun ClickRow(
-    label: String,
-    value: String,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(role = Role.Button, enabled = enabled, onClick = onClick)
-            .padding(vertical = 12.dp, horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.width(72.dp),
-        )
-        Text(
-            value,
-            style = MaterialTheme.typography.bodyLarge,
-            color = if (enabled) {
-                MaterialTheme.colorScheme.onSurface
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
-            modifier = Modifier.weight(1f),
-        )
-        if (enabled) {
-            Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 18.sp)
-        }
-    }
-}
-
-/**
- * 起止行：原版编辑页日期与时间同行并排（edit_event_single_column），
- * 全天时只显示日期整行。日期/时间各自点开底部选择页。
- */
-@Composable
-private fun DateTimeRow(
-    label: String,
-    dateText: String,
-    timeText: String?,
-    onDateClick: () -> Unit,
-    onTimeClick: () -> Unit,
-    enabled: Boolean = true,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.width(72.dp),
-        )
-        Text(
-            dateText,
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier
-                .weight(1f)
-                .clip(RoundedCornerShape(16.dp))
-                .clickable(role = Role.Button, enabled = enabled, onClick = onDateClick)
-                .padding(vertical = 10.dp, horizontal = 8.dp),
-        )
-        if (timeText != null) {
-            Text(
-                timeText,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable(role = Role.Button, enabled = enabled, onClick = onTimeClick)
-                    .padding(vertical = 10.dp, horizontal = 12.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun ColorDot(color: Int?, size: Int = 14) {
-    Box(
-        modifier = Modifier
-            .size(size.dp)
-            .clip(CircleShape)
-            .background(color?.let { Color(it) } ?: CalendarColors.accent),
-    )
-}
-
-/**
- * 详情底栏单格：原版 event_info 底部等宽图标格（layout_weight=1），
- * 这里图标下加小字标签，整格可点、圆角裁剪无直角。
- */
-@Composable
-private fun BottomBarAction(
-    icon: ImageVector,
-    label: String,
-    enabled: Boolean,
-    tint: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(20.dp))
-            .clickable(role = Role.Button, enabled = enabled, onClick = onClick)
-            .padding(vertical = 10.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        Icon(icon, contentDescription = label, tint = tint)
-        Text(label, fontSize = 12.sp, color = tint)
-    }
-}
-
-private fun detailTimeLabel(
-    detail: EventDetail,
-    instanceBeginMillis: Long,
-    instanceEndMillis: Long,
-): String {
-    val zone = if (detail.allDay) ZoneOffset.UTC else ZoneId.systemDefault()
-    val begin = Instant.ofEpochMilli(instanceBeginMillis).atZone(zone)
-    val end = Instant.ofEpochMilli(instanceEndMillis).atZone(zone)
-    return if (detail.allDay) {
-        val lastDay = end.toLocalDate().minusDays(1).let {
-            if (it.isBefore(begin.toLocalDate())) begin.toLocalDate() else it
-        }
-        if (lastDay == begin.toLocalDate()) {
-            "${formatDate(begin.toLocalDate())} 全天"
-        } else {
-            "${formatDate(begin.toLocalDate())} - ${formatDate(lastDay)} 全天"
-        }
-    } else {
-        val beginText = "${formatDate(begin.toLocalDate())} ${begin.format(TIME_FORMAT)}"
-        val endText = if (end.toLocalDate() == begin.toLocalDate()) {
-            end.format(TIME_FORMAT)
-        } else {
-            "${formatDate(end.toLocalDate())} ${end.format(TIME_FORMAT)}"
-        }
-        "$beginText - $endText"
-    }
-}
-
-/**
- * 事件详情：从议程卡片点入，显示该实例的时间；重复事件标注系列，
- * 编辑/删除作用于整个系列（与原版一致）。操作在底栏（原版 event_info 底部等宽栏）。
- */
-@Composable
-fun EventDetailScreen(
-    eventId: Long,
-    instanceBeginMillis: Long,
-    instanceEndMillis: Long,
-    viewModel: EventViewModel,
-    onBack: () -> Unit,
-    onEdit: (Long) -> Unit,
-    onDeleted: () -> Unit,
-    onRequestWrite: (String) -> Unit,
-    writeGranted: Boolean,
-) {
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
-    var confirmDelete by remember { mutableStateOf(false) }
-    val context = LocalContext.current
-    // 只认当前 eventId 的详情，旧请求结果不串页。
-    val detail = state.detail?.takeIf { it.eventId == eventId }
-
-    LaunchedEffect(eventId) { viewModel.loadDetail(eventId) }
-    Scaffold(
-        // 保存/删除中锁返回：始终拦截，saving 时吞掉（enabled=false 是撤拦截、会退应用）。
-        modifier = predictiveBackModifier { if (!state.saving) onBack() },
-        containerColor = MaterialTheme.colorScheme.background,
-        // 原版 event_info：操作在底部等宽栏（编辑/分享/删除），顶栏不放操作。
-        // 只读日历只留分享（原版第三格按条件隐藏同理，这里反过来隐藏编辑/删除）。
-        bottomBar = {
-            if (detail != null) {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 20.dp, vertical = 12.dp),
-                    shape = RoundedCornerShape(28.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                    ),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                    ) {
-                        if (detail.canModify) {
-                            BottomBarAction(
-                                icon = Icons.Filled.Edit,
-                                label = "编辑",
-                                enabled = !state.saving,
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                onClick = {
-                                    if (writeGranted) onEdit(eventId)
-                                    else onRequestWrite("edit")
-                                },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        BottomBarAction(
-                            icon = Icons.Filled.Share,
-                            label = "分享",
-                            enabled = !state.saving,
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            onClick = {
-                                val text = buildString {
-                                    append(detail.title.ifBlank { "（无标题）" })
-                                    append("\n")
-                                    append(
-                                        detailTimeLabel(
-                                            detail,
-                                            instanceBeginMillis,
-                                            instanceEndMillis,
-                                        ),
-                                    )
-                                    detail.location?.let { append("\n地点：$it") }
-                                    detail.description?.let { append("\n${unescapeLiteralNewlines(it)}") }
-                                }
-                                val intent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_SUBJECT, detail.title)
-                                    putExtra(Intent.EXTRA_TEXT, text)
-                                }
-                                context.startActivity(
-                                    Intent.createChooser(intent, "分享事件"),
-                                )
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (detail.canModify) {
-                            BottomBarAction(
-                                icon = Icons.Filled.Delete,
-                                label = if (detail.repeat.isRepeating) "删除整个系列" else "删除",
-                                enabled = !state.saving,
-                                tint = MaterialTheme.colorScheme.error,
-                                onClick = {
-                                    if (writeGranted) confirmDelete = true
-                                    else onRequestWrite("delete")
-                                },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-                }
-            }
-        },
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-        ) {
-            ScreenTopBar(title = "事件详情", onBack = onBack, backEnabled = !state.saving)
-            when {
-                state.loading || (detail == null && state.error == null) -> Box(
-                    Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center,
-                ) { CircularProgressIndicator() }
-                detail == null -> Text(
-                    state.error ?: "事件不存在",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(24.dp),
-                )
-                // 原版顺序：标题/时间（headline）→ 地点 → 提醒 → 重复 → 日历/时区 → 备注，
-                // 每项一张圆角卡（event_info_sub_item），底栏上方留滚动边距。
-                else -> Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    SectionCard {
-                        Row(
-                            modifier = Modifier.padding(vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            ColorDot(detail.color ?: detail.calendar?.color, size = 16)
-                            Spacer(Modifier.width(12.dp))
-                            Text(
-                                detail.title.ifBlank { "（无标题）" },
-                                fontSize = 22.sp,
-                                lineHeight = 26.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                        InfoRow(
-                            "时间",
-                            detailTimeLabel(detail, instanceBeginMillis, instanceEndMillis),
-                        )
-                    }
-                    detail.location?.let { location ->
-                        SectionCard { InfoRow("地点", location) }
-                    }
-                    if (detail.reminders.isNotEmpty()) {
-                        SectionCard {
-                            InfoRow(
-                                "提醒",
-                                detail.reminders.joinToString("、") { reminderLabel(it) },
-                            )
-                        }
-                    }
-                    if (detail.repeat.isRepeating) {
-                        SectionCard {
-                            InfoRow("重复", detail.repeat.summary() + "（整个系列）")
-                        }
-                    }
-                    if (detail.calendar != null || !detail.canModify ||
-                        (!detail.allDay && detail.timeZoneId != null)
-                    ) {
-                        SectionCard {
-                            detail.calendar?.let { calendar ->
-                                InfoRow(
-                                    "日历",
-                                    listOfNotNull(calendar.displayName, calendar.accountName)
-                                        .joinToString(" · "),
-                                )
-                            }
-                            if (!detail.allDay) {
-                                detail.timeZoneId?.let { InfoRow("时区", it) }
-                            }
-                            if (!detail.canModify) {
-                                InfoRow("权限", "只读日历，不能编辑")
-                            }
-                        }
-                    }
-                    if (detail.attendees.isNotEmpty()) {
-                        SectionCard {
-                            Text(
-                                "参会人",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
-                            )
-                            for (attendee in detail.attendees) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            attendee.name ?: attendee.email
-                                                ?: "（未命名）",
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                        )
-                                        val email = attendee.email
-                                        if (attendee.name != null && email != null &&
-                                            email != attendee.name
-                                        ) {
-                                            Text(
-                                                email,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = MaterialTheme.colorScheme
-                                                    .onSurfaceVariant,
-                                            )
-                                        }
-                                    }
-                                    Text(
-                                        attendeeStatusLabel(attendee.status),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.height(6.dp))
-                        }
-                    }
-                    detail.description?.let { description ->
-                        SectionCard {
-                            Text(
-                                "备注",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 12.dp),
-                            )
-                            Text(
-                                unescapeLiteralNewlines(description),
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.padding(vertical = 10.dp),
-                            )
-                        }
-                    }
-                    state.error?.let { error ->
-                        Text(error, color = MaterialTheme.colorScheme.error)
-                    }
-                    Spacer(Modifier.height(24.dp))
-                }
-            }
-        }
-    }
-
-    if (confirmDelete) {
-        val repeating = state.detail?.repeat?.isRepeating == true
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("删除事件") },
-            text = {
-                Text(
-                    if (repeating) {
-                        "这是重复事件，删除将移除整个系列，确定吗？"
-                    } else {
-                        "确定删除这个事件吗？"
-                    },
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        confirmDelete = false
-                        viewModel.delete(eventId, onDeleted)
-                    },
-                ) { Text(if (repeating) "删除整个系列" else "删除", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmDelete = false }) { Text("取消") }
-            },
-        )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun DatePickDialog(
-    initial: LocalDate,
-    onDismiss: () -> Unit,
-    onPick: (LocalDate) -> Unit,
-) {
-    val pickerState = rememberDatePickerState(
-        initialSelectedDateMillis = initial.atStartOfDay(ZoneOffset.UTC)
-            .toInstant().toEpochMilli(),
-    )
-    CalendarBottomSheet(title = "选择日期", onDismiss = onDismiss) {
-        DatePicker(state = pickerState, showModeToggle = false)
-        SheetActionRow(
-            onCancel = onDismiss,
-            onConfirm = {
-                pickerState.selectedDateMillis?.let { millis ->
-                    onPick(Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate())
-                }
-                onDismiss()
-            },
-        )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun TimePickDialog(
-    initial: LocalTime,
-    onDismiss: () -> Unit,
-    onPick: (LocalTime) -> Unit,
-) {
-    val pickerState = rememberTimePickerState(
-        initialHour = initial.hour,
-        initialMinute = initial.minute,
-        is24Hour = true,
-    )
-    CalendarBottomSheet(title = "选择时间", onDismiss = onDismiss) {
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            TimePicker(state = pickerState)
-        }
-        SheetActionRow(
-            onCancel = onDismiss,
-            onConfirm = {
-                onPick(LocalTime.of(pickerState.hour, pickerState.minute))
-                onDismiss()
-            },
-        )
-    }
-}
-
-@Composable
-private fun ChoiceChip(
-    label: String,
-    selected: Boolean,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(percent = 50))
-            .background(
-                if (selected) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceVariant
-                },
-            )
-            .clickable(role = Role.Button, enabled = enabled, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-    ) {
-        Text(
-            label,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-            color = when {
-                !enabled -> MaterialTheme.colorScheme.onSurfaceVariant
-                selected -> MaterialTheme.colorScheme.onPrimaryContainer
-                else -> MaterialTheme.colorScheme.onSurfaceVariant
-            },
-        )
-    }
-}
-
-@Composable
-private fun Stepper(
-    value: Int,
-    min: Int,
-    max: Int,
-    enabled: Boolean = true,
-    onChange: (Int) -> Unit,
-) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        IconButton(
-            onClick = { onChange((value - 1).coerceAtLeast(min)) },
-            enabled = enabled && value > min,
-        ) { Text("−", fontSize = 20.sp) }
-        Text(
-            value.toString(),
-            style = MaterialTheme.typography.bodyLarge,
-            fontWeight = FontWeight.Bold,
-            color = if (enabled) {
-                MaterialTheme.colorScheme.onSurface
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
-            modifier = Modifier.width(36.dp),
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-        )
-        IconButton(
-            onClick = { onChange((value + 1).coerceAtMost(max)) },
-            enabled = enabled && value < max,
-        ) { Icon(Icons.Filled.Add, contentDescription = "增加") }
-    }
-}
 
 private enum class EditorDialog { NONE, CALENDAR, REPEAT, REMINDER, START_DATE, START_TIME, END_DATE, END_TIME, UNTIL_DATE, TIME_ZONE }
 
@@ -1008,7 +296,7 @@ fun EventEditorScreen(
                     // draft.timeZoneId 为 null 表示跟随系统时区。
                     if (!draft.allDay) {
                         val systemZoneId = ZoneId.systemDefault().id
-                        ClickRow(
+                        EventClickRow(
                             "时区",
                             draft.timeZoneId ?: "${systemZoneId}（系统时区）",
                             enabled = editable && !draft.recurrenceLocked,
@@ -1027,9 +315,9 @@ fun EventEditorScreen(
                 SectionCard {
                     if (draft.recurrenceLocked) {
                         // RDATE/EXDATE/例外实例等复杂结构：重复不可改，防改坏系列。
-                        InfoRow("重复", draft.repeat.summary() + "（含例外，时间与重复已锁定）")
+                        EventInfoRow("重复", draft.repeat.summary() + "（含例外，时间与重复已锁定）")
                     } else {
-                        ClickRow("重复", draft.repeat.summary(), enabled = editable) {
+                        EventClickRow("重复", draft.repeat.summary(), enabled = editable) {
                             dialog = EditorDialog.REPEAT
                         }
                     }
@@ -1131,7 +419,7 @@ fun EventEditorScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            RepeatEnd.UNTIL -> ClickRow(
+                            RepeatEnd.UNTIL -> EventClickRow(
                                 "截止日期",
                                 draft.repeat.untilDate?.let { formatDate(it) } ?: "未设置",
                                 enabled = editable && !draft.recurrenceLocked,
@@ -1213,12 +501,12 @@ fun EventEditorScreen(
                         listOfNotNull(it.displayName, it.accountName).joinToString(" · ")
                     } ?: "没有可写的日历"
                     if (draft.eventId == null) {
-                        ClickRow("日历", calendarLabel, enabled = editable) {
+                        EventClickRow("日历", calendarLabel, enabled = editable) {
                             dialog = EditorDialog.CALENDAR
                         }
                     } else {
                         // 已有事件禁止换日历（新建+删旧会丢参会人/例外实例）。
-                        InfoRow("日历", calendarLabel)
+                        EventInfoRow("日历", calendarLabel)
                     }
                     Text(
                         "颜色",
@@ -1676,51 +964,6 @@ fun EventEditorScreen(
                     ),
             )
         }
-        }
-    }
-}
-
-/**
- * 统一新建页的类型切换：日程/生日/纪念/倒计时/提醒同一流程，
- * 选哪类就按哪类表单与存储保存，不再从日历表内另开入口。
- */
-@Composable
-internal fun CreateTypeSelector(selected: String, onSelect: (String) -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        for ((key, label) in listOf(
-            "EVENT" to "日程",
-            "BIRTHDAY" to "生日",
-            "ANNIVERSARY" to "纪念",
-            "COUNTDOWN" to "倒计时",
-            "REMINDER" to "提醒",
-        )) {
-            val isSelected = selected == key
-            Text(
-                label,
-                fontSize = 14.sp,
-                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                color = if (isSelected) {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(percent = 50))
-                    .background(
-                        if (isSelected) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant
-                        },
-                    )
-                    .clickable(role = Role.Button) { onSelect(key) }
-                    .padding(vertical = 10.dp),
-            )
         }
     }
 }

@@ -123,6 +123,10 @@ private fun conflictRangeLabel(slot: ConflictSlot): String {
     }
 }
 
+/** 备注里字面 \n / \r\n（同步或导入写入的转义）显示时转真换行。 */
+private fun unescapeLiteralNewlines(text: String): String =
+    text.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\r", "\n")
+
 private fun attendeeStatusLabel(status: Int): String = when (status) {
     CalendarContract.Attendees.ATTENDEE_STATUS_ACCEPTED -> "已接受"
     CalendarContract.Attendees.ATTENDEE_STATUS_DECLINED -> "已拒绝"
@@ -453,7 +457,7 @@ fun EventDetailScreen(
                                         ),
                                     )
                                     detail.location?.let { append("\n地点：$it") }
-                                    detail.description?.let { append("\n$it") }
+                                    detail.description?.let { append("\n${unescapeLiteralNewlines(it)}") }
                                 }
                                 val intent = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/plain"
@@ -617,7 +621,7 @@ fun EventDetailScreen(
                                 modifier = Modifier.padding(top = 12.dp),
                             )
                             Text(
-                                description,
+                                unescapeLiteralNewlines(description),
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.padding(vertical = 10.dp),

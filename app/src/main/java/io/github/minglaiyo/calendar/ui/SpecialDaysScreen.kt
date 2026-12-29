@@ -123,13 +123,19 @@ import kotlinx.coroutines.withContext
 fun SpecialDaysScreen(
     onBack: () -> Unit,
     onChanged: () -> Unit,
+    sessionKey: Int = 0,
+    initialDate: LocalDate? = null,
+    autoNew: Boolean = false,
 ) {
     val context = LocalContext.current
     val repository = remember { SpecialDayRepository(context) }
     var days by remember { mutableStateOf(repository.load()) }
     // null=列表；id=0 新建；id>0 编辑该条。
-    var editingId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var editorSession by rememberSaveable { mutableStateOf(0) }
+    // 长按日期格「添加」进来直接开编辑器且日期预置该日；sessionKey 区分每次进入。
+    var editingId by rememberSaveable(sessionKey) {
+        mutableStateOf<Long?>(if (autoNew) 0L else null)
+    }
+    var editorSession by rememberSaveable(sessionKey) { mutableStateOf(sessionKey) }
     var newKind by rememberSaveable(
         stateSaver = Saver<SpecialKind, String>(
             save = { it.name },
@@ -225,6 +231,7 @@ fun SpecialDaysScreen(
             SpecialDayEditor(
                 initial = days.firstOrNull { it.id == editing },
                 initialKind = newKind,
+                initialDate = initialDate,
                 onBack = { editingId = null },
                 onSave = { draft ->
                     val stored = repository.upsert(draft)
@@ -837,6 +844,7 @@ internal fun specialDateLabel(day: SpecialDay): String {
 private fun SpecialDayEditor(
     initial: SpecialDay?,
     initialKind: SpecialKind,
+    initialDate: LocalDate? = null,
     onBack: () -> Unit,
     onSave: (SpecialDay) -> Unit,
     onDelete: (Long) -> Unit,
@@ -879,7 +887,7 @@ private fun SpecialDayEditor(
                     day.day,
                 )
             }
-        } ?: LocalDate.now()
+        } ?: initialDate ?: LocalDate.now()
     }
     var anchorDate by rememberSaveable(
         stateSaver = Saver<LocalDate, Long>(

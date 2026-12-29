@@ -473,7 +473,7 @@ fun EventDetailScreen(
                         if (detail.canModify) {
                             BottomBarAction(
                                 icon = Icons.Filled.Delete,
-                                label = "删除",
+                                label = if (detail.repeat.isRepeating) "删除整个系列" else "删除",
                                 enabled = !state.saving,
                                 tint = MaterialTheme.colorScheme.error,
                                 onClick = {
@@ -657,7 +657,7 @@ fun EventDetailScreen(
                         confirmDelete = false
                         viewModel.delete(eventId, onDeleted)
                     },
-                ) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                ) { Text(if (repeating) "删除整个系列" else "删除", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmDelete = false }) { Text("取消") }

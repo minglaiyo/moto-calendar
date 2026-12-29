@@ -172,12 +172,10 @@ fun SettingsScreen(
                 "切换日历可见性需要写入日历权限，请先授权",
                 Toast.LENGTH_LONG,
             ).show()
-            permissionLauncher.launch(
-                arrayOf(
-                    Manifest.permission.READ_CALENDAR,
-                    Manifest.permission.WRITE_CALENDAR,
-                ),
-            )
+            if (!CalendarPermission.openSettingsIfPermanentlyDenied(context)) {
+                CalendarPermission.markRequested(context)
+                permissionLauncher.launch(CalendarPermission.PERMISSIONS)
+            }
             return
         }
         calendars = calendars.map {
@@ -757,12 +755,12 @@ fun SettingsScreen(
                         )
                         Button(
                             onClick = {
-                                permissionLauncher.launch(
-                                    arrayOf(
-                                        Manifest.permission.READ_CALENDAR,
-                                        Manifest.permission.WRITE_CALENDAR,
-                                    ),
-                                )
+                                if (!CalendarPermission
+                                        .openSettingsIfPermanentlyDenied(context)
+                                ) {
+                                    CalendarPermission.markRequested(context)
+                                    permissionLauncher.launch(CalendarPermission.PERMISSIONS)
+                                }
                             },
                             shape = RoundedCornerShape(percent = 50),
                         ) { Text("授权日历") }
@@ -819,12 +817,12 @@ fun SettingsScreen(
                         )
                         Button(
                             onClick = {
-                                permissionLauncher.launch(
-                                    arrayOf(
-                                        Manifest.permission.READ_CALENDAR,
-                                        Manifest.permission.WRITE_CALENDAR,
-                                    ),
-                                )
+                                if (!CalendarPermission
+                                        .openSettingsIfPermanentlyDenied(context)
+                                ) {
+                                    CalendarPermission.markRequested(context)
+                                    permissionLauncher.launch(CalendarPermission.PERMISSIONS)
+                                }
                             },
                             shape = RoundedCornerShape(percent = 50),
                         ) { Text("授权日历") }

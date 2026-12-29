@@ -1,6 +1,7 @@
 package io.github.minglaiyo.calendar.ui
 
 import android.Manifest
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animate
@@ -34,8 +35,6 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Button
@@ -163,15 +162,30 @@ fun HomeScreen(
     var specialsSession by rememberSaveable { mutableStateOf(0) }
     var specialsInitialEpoch by rememberSaveable { mutableStateOf<Long?>(null) }
     var specialsAutoNew by rememberSaveable { mutableStateOf(false) }
-    fun openSpecials(date: LocalDate?, autoNew: Boolean) {
+    var specialsInitialId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var specialsInitialKind by rememberSaveable { mutableStateOf<String?>(null) }
+    var almanacEpoch by rememberSaveable { mutableStateOf<Long?>(null) }
+    fun openSpecials(
+        date: LocalDate?,
+        autoNew: Boolean,
+        initialId: Long? = null,
+        kind: String? = null,
+    ) {
         specialsSession++
         specialsInitialEpoch = date?.toEpochDay()
         specialsAutoNew = autoNew
+        specialsInitialId = initialId
+        specialsInitialKind = kind
         screen = "specials"
+    }
+    fun openAlmanac(date: LocalDate) {
+        almanacEpoch = date.toEpochDay()
+        screen = "almanac"
     }
 
     fun openEditorNew(date: LocalDate = state.selectedDate, hour: Int? = null) {
         detailEventId = -1L
+        detailReturnTo = "home"
         editorSession++
         eventViewModel.prepareNewDraft(date, hour)
         screen = "editor"
@@ -205,9 +219,9 @@ fun HomeScreen(
         }
     }
     fun requestPermissions() {
-        permissionLauncher.launch(
-            arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR),
-        )
+        if (CalendarPermission.openSettingsIfPermanentlyDenied(context)) return
+        CalendarPermission.markRequested(context)
+        permissionLauncher.launch(CalendarPermission.PERMISSIONS)
     }
     fun requestWrite(action: String) {
         pendingWriteAction = action
@@ -253,6 +267,12 @@ fun HomeScreen(
     val stableOpenSpecials = remember {
         { date: LocalDate?, autoNew: Boolean -> openSpecialsLatest.value(date, autoNew) }
     }
+    val openSpecialByIdLatest = rememberUpdatedState { id: Long? ->
+        openSpecials(null, autoNew = false, initialId = id)
+    }
+    val stableOpenSpecialById = remember {
+        { id: Long? -> openSpecialByIdLatest.value(id) }
+    }
     val openEventLatest = rememberUpdatedState { event: CalendarEvent, returnTo: String ->
         openEvent(event, returnTo)
     }
@@ -264,7 +284,10 @@ fun HomeScreen(
     }
     val navigateLatest = rememberUpdatedState { target: String -> screen = target }
     val stableNavigate = remember { { target: String -> navigateLatest.value(target) } }
-    val stableOpenAlmanac = remember { { navigateLatest.value("almanac") } }
+    val openAlmanacLatest = rememberUpdatedState { date: LocalDate -> openAlmanac(date) }
+    val stableOpenAlmanac = remember {
+        { date: LocalDate -> openAlmanacLatest.value(date) }
+    }
     val stableSelectDate = remember(viewModel) { { date: LocalDate -> viewModel.selectDate(date) } }
     val stableGoToday = remember(viewModel) { { viewModel.goToday() } }
     val stableToggleCollapsed: () -> Unit = remember {
@@ -350,19 +373,25 @@ fun HomeScreen(
                     screen = if (detailEventId > 0) "detail" else "home"
                 },
                 onSaved = { savedId, draft ->
+                    val wasNew = detailEventId < 0
                     detailEventId = savedId
                     detailBeginMillis = draft.startMillis()
                     detailEndMillis = draft.endMillis()
-                    screen = "detail"
                     viewModel.refresh()
                     WidgetUpdater.refreshAll(context)
+                    if (wasNew) {
+                        screen = "home"
+                        scope.launch { snackbarHostState.showSnackbar("已保存") }
+                    } else {
+                        screen = "detail"
+                    }
                 },
             )
             return
         }
         "almanac" -> {
             AlmanacScreen(
-                initialDate = state.selectedDate,
+                initialDate = almanacEpoch?.let { LocalDate.ofEpochDay(it) } ?: state.selectedDate,
                 onBack = { screen = "home" },
                 onPickDate = { date ->
                     viewModel.selectDate(date)
@@ -387,6 +416,8 @@ fun HomeScreen(
                 sessionKey = specialsSession,
                 initialDate = specialsInitialEpoch?.let { LocalDate.ofEpochDay(it) },
                 autoNew = specialsAutoNew,
+                initialEditingId = specialsInitialId,
+                initialKindName = specialsInitialKind,
                 onBack = { screen = "home" },
                 onChanged = { viewModel.refreshSpecials() },
             )
@@ -409,6 +440,11 @@ fun HomeScreen(
             )
             return
         }
+    }
+
+    // 非月视图按系统返回先回月视图，不直接退出 App。
+    BackHandler(enabled = state.viewMode != CalendarViewMode.MONTH) {
+        viewModel.setViewMode(CalendarViewMode.MONTH)
     }
 
     val baseMonth = viewModel.baseMonth
@@ -507,16 +543,44 @@ fun HomeScreen(
             }
         },
         floatingActionButton = {
+            var createMenuOpen by remember { mutableStateOf(false) }
+            Box {
             FloatingActionButton(
-                onClick = {
-                    if (state.writeGranted) openEditorNew() else requestWrite("new")
-                },
+                onClick = { createMenuOpen = true },
                 containerColor = CalendarColors.fab,
                 contentColor = CalendarColors.onFab,
                 shape = RoundedCornerShape(22.dp),
                 modifier = Modifier.size(72.dp),
             ) {
-                Icon(Icons.Filled.Add, contentDescription = "新建事件")
+                Icon(Icons.Filled.Add, contentDescription = "新建")
+            }
+            DropdownMenu(
+                expanded = createMenuOpen,
+                onDismissRequest = { createMenuOpen = false },
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                DropdownMenuItem(
+                    text = { Text("日程") },
+                    onClick = {
+                        createMenuOpen = false
+                        if (state.writeGranted) openEditorNew() else requestWrite("new")
+                    },
+                )
+                for ((label, kind) in listOf(
+                    "生日" to "BIRTHDAY",
+                    "纪念日" to "ANNIVERSARY",
+                    "倒计时" to "COUNTDOWN",
+                    "一次性提醒" to "REMINDER",
+                )) {
+                    DropdownMenuItem(
+                        text = { Text(label) },
+                        onClick = {
+                            createMenuOpen = false
+                            openSpecials(state.selectedDate, autoNew = true, kind = kind)
+                        },
+                    )
+                }
+            }
             }
         },
     ) { padding ->
@@ -542,7 +606,7 @@ fun HomeScreen(
                     today = state.today,
                     showAlmanac = settings.showAlmanac,
                     onAlmanacClick = stableOpenAlmanac,
-                    onSpecialsClick = { stableOpenSpecials(null, false) },
+                    onSpecialsClick = stableOpenSpecialById,
                     modifier = Modifier.padding(horizontal = 20.dp),
                 )
                 WeekView(
@@ -575,7 +639,7 @@ fun HomeScreen(
                     summaryToday = state.today,
                     showAlmanac = settings.showAlmanac,
                     onAlmanacClick = stableOpenAlmanac,
-                    onSpecialsClick = { stableOpenSpecials(null, false) },
+                    onSpecialsClick = stableOpenSpecialById,
                     rangeDays = 60,
                     modifier = Modifier.weight(1f),
                 )
@@ -602,7 +666,26 @@ fun HomeScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(headerHeight)
-                    .clipToBounds(),
+                    .clipToBounds()
+                    // 月历区本身也能上下拖收起/展开，不只靠滑下方列表。
+                    .pointerInput(collapseRangePx) {
+                        detectVerticalDragGestures(
+                            onDragEnd = {
+                                val target = if (collapseProgress >= 0.35f) 1f else 0f
+                                scope.launch {
+                                    animate(
+                                        initialValue = collapseProgress,
+                                        targetValue = target,
+                                        animationSpec = tween(180),
+                                    ) { value, _ -> collapseProgress = value }
+                                }
+                            },
+                            onVerticalDrag = { _, amount ->
+                                collapseProgress = (collapseProgress - amount / collapseRangePx)
+                                    .coerceIn(0f, 1f)
+                            },
+                        )
+                    },
             ) {
                 if (collapseProgress < 1f) {
                     Column(
@@ -635,8 +718,6 @@ fun HomeScreen(
                                 showLunar = settings.showLunar,
                                 showFestival = settings.showFestival,
                                 onSelect = stableSelectDate,
-                                showAlmanac = settings.showAlmanac,
-                                onAlmanacClick = stableOpenAlmanac,
                                 onLongPress = stableDayLongPress,
                             )
                         }
@@ -659,13 +740,22 @@ fun HomeScreen(
                             showLunar = settings.showLunar,
                             showFestival = settings.showFestival,
                             onSelect = stableSelectDate,
-                            showAlmanac = settings.showAlmanac,
-                            onAlmanacClick = stableOpenAlmanac,
+                            showWeekNumber = settings.showWeekNumber,
                             onShiftWeek = stableShiftWeek,
                             onLongPress = stableDayLongPress,
                         )
                     }
                 }
+                // 折叠把手：提示月历可上下拖。
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 2.dp)
+                        .width(36.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(percent = 50))
+                        .background(MaterialTheme.colorScheme.outlineVariant),
+                )
             }
             Agenda(
                 selectedDate = state.selectedDate,
@@ -680,7 +770,8 @@ fun HomeScreen(
                 summaryToday = state.today,
                 showAlmanac = settings.showAlmanac,
                 onAlmanacClick = stableOpenAlmanac,
-                onSpecialsClick = { stableOpenSpecials(null, false) },
+                onSpecialsClick = stableOpenSpecialById,
+                rangeDays = 45,
                 modifier = Modifier
                     .weight(1f)
                     .nestedScroll(collapseConnection),
@@ -831,14 +922,6 @@ private fun TopBar(
                     onClick = { menuOpen = false; onNavigate("search") },
                 )
                 DropdownMenuItem(
-                    text = { Text("年视图") },
-                    onClick = { menuOpen = false; onSetViewMode(CalendarViewMode.YEAR) },
-                )
-                DropdownMenuItem(
-                    text = { Text("议程视图") },
-                    onClick = { menuOpen = false; onSetViewMode(CalendarViewMode.AGENDA) },
-                )
-                DropdownMenuItem(
                     text = { Text("日期推算") },
                     onClick = { menuOpen = false; onNavigate("dateCalc") },
                 )
@@ -850,6 +933,40 @@ private fun TopBar(
                     },
                 )
             }
+        }
+    }
+    // 视图切换常驻顶栏：月 / 年 / 议程，高亮当前项，任何视图都能直接回月视图。
+    Row(
+        modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        for ((label, mode) in listOf(
+            "月" to CalendarViewMode.MONTH,
+            "年" to CalendarViewMode.YEAR,
+            "议程" to CalendarViewMode.AGENDA,
+        )) {
+            val selected = viewMode == mode
+            Text(
+                label,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (selected) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier
+                    .clip(RoundedCornerShape(percent = 50))
+                    .background(
+                        if (selected) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                    )
+                    .clickable(role = Role.Button) { onSetViewMode(mode) }
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+            )
         }
     }
     }
@@ -900,8 +1017,6 @@ private fun MonthGrid(
     showLunar: Boolean,
     showFestival: Boolean,
     onSelect: (LocalDate) -> Unit,
-    showAlmanac: Boolean,
-    onAlmanacClick: () -> Unit,
     onLongPress: (LocalDate) -> Unit,
 ) {
     // 参数收窄：非选中月的 selectedDay 恒为 -1，点选日期时相邻月页整页跳过重组。
@@ -946,8 +1061,6 @@ private fun MonthGrid(
                         showLunar = showLunar,
                         showFestival = showFestival,
                         onSelect = onSelect,
-                        showAlmanac = showAlmanac,
-                        onAlmanacClick = onAlmanacClick,
                         onLongPress = onLongPress,
                         modifier = Modifier.weight(1f),
                     )
@@ -967,8 +1080,7 @@ private fun WeekStrip(
     showLunar: Boolean,
     showFestival: Boolean,
     onSelect: (LocalDate) -> Unit,
-    showAlmanac: Boolean,
-    onAlmanacClick: () -> Unit,
+    showWeekNumber: Boolean,
     onShiftWeek: (Long) -> Unit,
     onLongPress: (LocalDate) -> Unit,
 ) {
@@ -990,11 +1102,9 @@ private fun WeekStrip(
             .padding(start = 8.dp, end = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = { onShiftWeek(-1) }) {
-            Icon(
-                Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                contentDescription = "上一周",
-            )
+        // 无左右箭头（占宽挤压日期列）：左右滑动切周；周数列宽与月视图对齐。
+        if (showWeekNumber) {
+            Spacer(Modifier.width(28.dp))
         }
         for (date in CalendarDates.weekOf(selectedDate, firstDayOfWeek)) {
             DayCell(
@@ -1007,16 +1117,8 @@ private fun WeekStrip(
                 showLunar = showLunar,
                 showFestival = showFestival,
                 onSelect = onSelect,
-                showAlmanac = showAlmanac,
-                onAlmanacClick = onAlmanacClick,
                 onLongPress = onLongPress,
                 modifier = Modifier.weight(1f),
-            )
-        }
-        IconButton(onClick = { onShiftWeek(1) }) {
-            Icon(
-                Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = "下一周",
             )
         }
     }
@@ -1034,8 +1136,6 @@ private fun DayCell(
     showLunar: Boolean,
     showFestival: Boolean,
     onSelect: (LocalDate) -> Unit,
-    showAlmanac: Boolean,
-    onAlmanacClick: () -> Unit,
     onLongPress: (LocalDate) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1095,13 +1195,11 @@ private fun DayCell(
                     Modifier
                 },
             )
-            // 单击日期格选中；再点已选中格进黄历（黄历关时仍只是选中）。
+            // 点日期只做选中（今天默认选中，再点不跳黄历）；黄历从摘要行进。
             // 长按出该日操作底页：新建事件/生日纪念在表内，推算在顶栏菜单。
             .combinedClickable(
                 role = Role.Button,
-                onClick = {
-                    if (isSelected && showAlmanac) onAlmanacClick() else onSelect(date)
-                },
+                onClick = { onSelect(date) },
                 onLongClick = { onLongPress(date) },
             ),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1184,7 +1282,7 @@ private fun DayCell(
 }
 
 /**
- * 首页选中日摘要条：点摘要行进黄历·节日（再点已选中日期格也可进），
+ * 首页选中日摘要条：点摘要行或「黄历 ›」进黄历·节日，
  * 下方一行直达生日·纪念·倒计时。日期推算在顶栏菜单。
  * 长按日期格另有该日操作底页。
  */
@@ -1193,8 +1291,8 @@ private fun SelectedDaySummary(
     selectedDate: LocalDate,
     today: LocalDate,
     showAlmanac: Boolean,
-    onAlmanacClick: () -> Unit,
-    onSpecialsClick: () -> Unit,
+    onAlmanacClick: (LocalDate) -> Unit,
+    onSpecialsClick: (Long?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val days = remember(selectedDate, today) { ChronoUnit.DAYS.between(today, selectedDate) }
@@ -1208,7 +1306,7 @@ private fun SelectedDaySummary(
                     .clip(RoundedCornerShape(12.dp))
                     .then(
                         if (showAlmanac) {
-                            Modifier.clickable(role = Role.Button, onClick = onAlmanacClick)
+                            Modifier.clickable(role = Role.Button) { onAlmanacClick(selectedDate) }
                         } else {
                             Modifier
                         },
@@ -1256,7 +1354,10 @@ private fun SelectedDaySummary(
             modifier = Modifier.padding(top = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            DayEntryChip("生日 · 纪念 · 倒计时", onSpecialsClick)
+            if (showAlmanac) {
+                DayEntryChip("黄历 ›") { onAlmanacClick(selectedDate) }
+            }
+            DayEntryChip("生日 · 纪念 · 倒计时") { onSpecialsClick(null) }
         }
     }
 }
@@ -1301,8 +1402,8 @@ private fun Agenda(
     summaryDate: LocalDate? = null,
     summaryToday: LocalDate = LocalDate.now(),
     showAlmanac: Boolean = true,
-    onAlmanacClick: () -> Unit = {},
-    onSpecialsClick: () -> Unit = {},
+    onAlmanacClick: (LocalDate) -> Unit = {},
+    onSpecialsClick: (Long?) -> Unit = {},
     rangeDays: Long = 0L,
     modifier: Modifier = Modifier,
 ) {
@@ -1397,14 +1498,14 @@ private fun Agenda(
             }
             if (day.mark != null || day.festivals.isNotEmpty()) {
                 item(key = "festival-${day.date}") {
-                    FestivalAgendaCard(day, onClick = onAlmanacClick)
+                    FestivalAgendaCard(day, onClick = { onAlmanacClick(day.date) })
                 }
             }
             items(
                 day.specials,
                 key = { "special-${day.date}-${it.day.id}-${it.lunar}" },
             ) { occurrence ->
-                SpecialOccurrenceCard(occurrence, onClick = onSpecialsClick)
+                SpecialOccurrenceCard(occurrence, onClick = { onSpecialsClick(occurrence.day.id) })
             }
             items(
                 day.events,

@@ -126,6 +126,8 @@ fun SpecialDaysScreen(
     sessionKey: Int = 0,
     initialDate: LocalDate? = null,
     autoNew: Boolean = false,
+    initialEditingId: Long? = null,
+    initialKindName: String? = null,
 ) {
     val context = LocalContext.current
     val repository = remember { SpecialDayRepository(context) }
@@ -133,7 +135,7 @@ fun SpecialDaysScreen(
     // null=列表；id=0 新建；id>0 编辑该条。
     // 长按日期格「添加」进来直接开编辑器且日期预置该日；sessionKey 区分每次进入。
     var editingId by rememberSaveable(sessionKey) {
-        mutableStateOf<Long?>(if (autoNew) 0L else null)
+        mutableStateOf<Long?>(initialEditingId ?: if (autoNew) 0L else null)
     }
     var editorSession by rememberSaveable(sessionKey) { mutableStateOf(sessionKey) }
     var newKind by rememberSaveable(
@@ -141,7 +143,12 @@ fun SpecialDaysScreen(
             save = { it.name },
             restore = { SpecialKind.valueOf(it) },
         ),
-    ) { mutableStateOf(SpecialKind.BIRTHDAY) }
+    ) {
+        mutableStateOf(
+            initialKindName?.let { runCatching { SpecialKind.valueOf(it) }.getOrNull() }
+                ?: SpecialKind.BIRTHDAY,
+        )
+    }
     var showNewKindSheet by remember { mutableStateOf(false) }
 
     // 保存/删除/导入后除了通知首页刷新标记，也刷新桌面倒数小部件。
@@ -509,7 +516,7 @@ fun SpecialDaysScreen(
                         SpecialDayReminder.cancel(context, day.id)
                         notifyChanged()
                     },
-                ) { Text("删除") }
+                ) { Text("删除", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
                 TextButton(onClick = { deleteDay = null }) { Text("取消") }
@@ -1014,11 +1021,6 @@ private fun SpecialDayEditor(
                 },
                 onBack = ::requestBack,
             ) {
-                if (initial != null) {
-                    IconButton(onClick = { showDeleteConfirm = true }) {
-                        Icon(Icons.Filled.Delete, contentDescription = "删除")
-                    }
-                }
                 IconButton(
                     onClick = { if (canSave) onSave(buildDraft()) },
                     enabled = canSave,
@@ -1229,36 +1231,7 @@ private fun SpecialDayEditor(
                     )
                 }
 
-                // 底部保存大按钮 + 删除文字钮（原版编辑页底部排法）。
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .clip(RoundedCornerShape(percent = 50))
-                        .background(
-                            if (canSave) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant
-                            },
-                        )
-                        .clickable(
-                            role = Role.Button,
-                            enabled = canSave,
-                        ) { onSave(buildDraft()) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        "保存",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (canSave) {
-                            MaterialTheme.colorScheme.onPrimary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    )
-                }
+                // 保存只在顶部 ✓，删除只在底部（与日程编辑页统一）。
                 if (initial != null) {
                     Text(
                         "删除${SpecialDays.kindLabel(kind)}",
@@ -1323,7 +1296,7 @@ private fun SpecialDayEditor(
                         showDeleteConfirm = false
                         onDelete(initial.id)
                     },
-                ) { Text("删除") }
+                ) { Text("删除", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteConfirm = false }) { Text("取消") }
@@ -1415,7 +1388,7 @@ private fun SpecialDatePickDialog(
             .toInstant().toEpochMilli(),
     )
     CalendarBottomSheet(title = "选择日期", onDismiss = onDismiss) {
-        DatePicker(state = pickerState, showModeToggle = false)
+        DatePicker(state = pickerState, showModeToggle = true)
         SheetActionRow(
             onCancel = onDismiss,
             onConfirm = {

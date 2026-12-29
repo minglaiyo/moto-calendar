@@ -13,7 +13,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -699,26 +698,7 @@ fun HomeScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(headerHeight)
-                    .clipToBounds()
-                    // 月历区本身也能上下拖收起/展开，不只靠滑下方列表。
-                    .pointerInput(collapseRangePx) {
-                        detectVerticalDragGestures(
-                            onDragEnd = {
-                                val target = if (collapseProgress >= 0.35f) 1f else 0f
-                                scope.launch {
-                                    animate(
-                                        initialValue = collapseProgress,
-                                        targetValue = target,
-                                        animationSpec = tween(180),
-                                    ) { value, _ -> collapseProgress = value }
-                                }
-                            },
-                            onVerticalDrag = { _, amount ->
-                                collapseProgress = (collapseProgress - amount / collapseRangePx)
-                                    .coerceIn(0f, 1f)
-                            },
-                        )
-                    },
+                    .clipToBounds(),
             ) {
                 if (collapseProgress < 1f) {
                     Column(
@@ -783,16 +763,6 @@ fun HomeScreen(
                         )
                     }
                 }
-                // 折叠把手：提示月历可上下拖。
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 2.dp)
-                        .width(36.dp)
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(percent = 50))
-                        .background(MaterialTheme.colorScheme.outlineVariant),
-                )
             }
             Agenda(
                 selectedDate = state.selectedDate,
@@ -808,7 +778,6 @@ fun HomeScreen(
                 showAlmanac = settings.showAlmanac,
                 onAlmanacClick = stableOpenAlmanac,
                 onSpecialsClick = stableOpenSpecialById,
-                rangeDays = 45,
                 modifier = Modifier
                     .weight(1f)
                     .nestedScroll(collapseConnection),
@@ -1399,8 +1368,8 @@ private data class AgendaDay(
 )
 
 /**
- * 原版议程（AgendaListView）：从选中日起按日分组连续往后列，
- * 不是只列选中日一天。选中日即使无日程也显示日期头。
+ * 议程列表：月视图下方只列选中这一天（rangeDays=0，无重复日期头）；
+ * 议程视图传 rangeDays>0，从选中日起按日分组连续往后列并带日期头。
  */
 @Composable
 private fun Agenda(

@@ -24,10 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -64,7 +61,6 @@ import io.github.minglaiyo.calendar.data.SpecialDayRepository
 import io.github.minglaiyo.calendar.domain.AppSettings
 import io.github.minglaiyo.calendar.domain.Backup
 import io.github.minglaiyo.calendar.domain.HolidayPack
-import io.github.minglaiyo.calendar.domain.Holidays
 import io.github.minglaiyo.calendar.domain.Ics
 import io.github.minglaiyo.calendar.domain.IcsEvent
 import io.github.minglaiyo.calendar.domain.LineEvents
@@ -591,33 +587,29 @@ fun SettingsScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(24.dp),
             ) {
                 // 显示：开关序对 lenovo_display_content（节假日/农历/黄历/节日/周数；
                 // 本地 showFestival 合并节日与节假日，故合并行置首），夜间/动态取色附后。
                 SettingsCard(title = "显示") {
                     SwitchRow(
                         label = "节日与节假日",
-                        description = "节日/节气小字、休·班角标、议程节日卡",
                         checked = settings.showFestival,
                         onCheckedChange = { update(refreshWidgets = true) { s -> s.copy(showFestival = it) } },
                     )
                     SwitchRow(
                         label = "农历",
-                        description = "月格农历小字",
                         checked = settings.showLunar,
                         onCheckedChange = { update(refreshWidgets = true) { s -> s.copy(showLunar = it) } },
                     )
                     SwitchRow(
                         label = "黄历",
-                        description = "顶栏菜单黄历 · 节日入口",
                         checked = settings.showAlmanac,
                         onCheckedChange = { update { s -> s.copy(showAlmanac = it) } },
                     )
                     SwitchRow(
                         label = "周数",
-                        description = "月视图左侧周数",
                         checked = settings.showWeekNumber,
                         onCheckedChange = { update(refreshWidgets = true) { s -> s.copy(showWeekNumber = it) } },
                     )
@@ -626,21 +618,10 @@ fun SettingsScreen(
                         value = settings.nightMode.label,
                         onClick = { choiceDialog = "nightMode" },
                     )
-                    Text(
-                        "主题色跟随系统动态取色（Material You）",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
 
                 // 节假日数据包：内置近年数据，新年份通知公布后用户可手动导入 JSON。
                 SettingsCard(title = "节假日数据") {
-                    Text(
-                        "内置 ${Holidays.supportedYears.first}–${Holidays.supportedYears.last} 年法定节假日与调休；" +
-                            "新年份可导入 JSON 数据包，导入某年后该年以内置数据为底替换为数据包。",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                     SettingsInfoRow(
                         label = "已导入",
                         value = if (holidayPacks.isEmpty()) {
@@ -667,12 +648,6 @@ fun SettingsScreen(
                             ) { Text("清除已导入") }
                         }
                     }
-                    Text(
-                        "格式：{\"year\":2028,\"rest\":[{\"name\":\"元旦\",\"start\":\"1-1\",\"end\":\"1-1\"}]" +
-                            ",\"work\":[{\"name\":\"春节\",\"date\":\"1-22\"}]}，日期写 月-日。",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
 
                 SettingsCard(title = "周起始") {
@@ -712,7 +687,6 @@ fun SettingsScreen(
                     )
                     SwitchRow(
                         label = "提醒振动",
-                        description = "生日/纪念/倒计时/独立提醒通知时振动",
                         checked = settings.reminderVibrate,
                         onCheckedChange = {
                             update { s -> s.copy(reminderVibrate = it) }
@@ -720,8 +694,6 @@ fun SettingsScreen(
                     )
                     SwitchRow(
                         label = "日程提醒通知",
-                        description = "系统日程到提醒时刻由本应用发通知；" +
-                            "若其他日历应用也在提醒，可关掉避免重复",
                         checked = settings.eventRemindersEnabled,
                         onCheckedChange = {
                             update { s -> s.copy(eventRemindersEnabled = it) }
@@ -761,35 +733,25 @@ fun SettingsScreen(
                 // 时区：原版为家庭时区开关+选择；本地无家庭时区设置项，
                 // 只读展示当前系统时区，不放假开关。
                 SettingsCard(title = "时区") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 4.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
+                    Column(modifier = Modifier.padding(vertical = 6.dp)) {
                         Text(
                             "跟随系统时区",
-                            fontSize = 15.sp,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(1f),
                         )
                         Text(
                             ZoneId.systemDefault().id,
-                            fontSize = 14.sp,
+                            fontSize = 13.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Text(
-                        "事件时间按系统时区显示；带原时区的事件在详情里标注。",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
 
                 SettingsCard(title = "日历账号与可见性") {
                     if (calendars.isEmpty()) {
                         Text(
-                            "未授权日历或系统里没有日历账号，授权后可在这里开关每个日历的显示。",
+                            "未授权日历",
                             fontSize = 14.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -844,11 +806,6 @@ fun SettingsScreen(
                                 )
                             }
                         }
-                        Text(
-                            "关闭后该日历的事件将隐藏，重新打开即可恢复显示。",
-                            fontSize = 13.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
                     }
                 }
 
@@ -856,7 +813,7 @@ fun SettingsScreen(
                     val writable = calendars.filter { it.canCreate }
                     if (writable.isEmpty()) {
                         Text(
-                            "未授权日历或没有可写日历，导入导出不可用。",
+                            "未授权日历",
                             fontSize = 14.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -900,12 +857,6 @@ fun SettingsScreen(
                             shape = RoundedCornerShape(percent = 50),
                         ) { Text("导出 ics") }
                     }
-                    Text(
-                        "导出全部事件（含重复规则与提醒）；导入先预览确认，按 UID 去重，" +
-                            "重复导入不翻倍。",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         OutlinedButton(
                             onClick = {
@@ -917,12 +868,6 @@ fun SettingsScreen(
                             shape = RoundedCornerShape(percent = 50),
                         ) { Text("逐行导入文本") }
                     }
-                    Text(
-                        "每行一条：2026-12-31 跨年晚会（全天）或 2026-12-31 19:30 跨年晚会" +
-                            "（定时 1 小时，可写 19:30-21:00）；# 开头为注释，无法识别的行会列出行号。",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         OutlinedButton(
                             onClick = {
@@ -941,22 +886,10 @@ fun SettingsScreen(
                             shape = RoundedCornerShape(percent = 50),
                         ) { Text("恢复备份") }
                     }
-                    Text(
-                        "备份含显示/提醒等设置与生日、纪念日、倒计时、独立提醒；" +
-                            "系统事件请用上面的 ics 导出。恢复前先预览确认，确认后覆盖现有设置与提醒。",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
                 SettingsCard(title = "关于") {
                     SettingsInfoRow(label = "应用", value = appName)
                     SettingsInfoRow(label = "版本", value = versionName)
-                    Text(
-                        "仿制 Motorola 日历的布局与操作逻辑；不含联想账号等联想服务，" +
-                            "不含广告；主题色跟随系统动态取色（Material You）。",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
                 Spacer(Modifier.padding(bottom = 24.dp))
             }
@@ -1207,32 +1140,22 @@ fun SettingsScreen(
 
 @Composable
 private fun SettingsCard(title: String, content: @Composable () -> Unit) {
-    Card(
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(28.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface,
-        ),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 24.dp, vertical = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                title,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            content()
-        }
+        Text(
+            title,
+            fontSize = 14.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        content()
     }
 }
 
 @Composable
 private fun SwitchRow(
     label: String,
-    description: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
@@ -1240,19 +1163,13 @@ private fun SwitchRow(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                label,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                description,
-                fontSize = 13.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+        Text(
+            label,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+        )
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
@@ -1260,21 +1177,16 @@ private fun SwitchRow(
 /** 只读信息行：左标签右当前值（关于卡用）。 */
 @Composable
 private fun SettingsInfoRow(label: String, value: String) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 4.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
         Text(
             label,
-            fontSize = 15.sp,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.weight(1f),
         )
         Text(
             value,
-            fontSize = 14.sp,
+            fontSize = 13.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
@@ -1283,29 +1195,22 @@ private fun SettingsInfoRow(label: String, value: String) {
 /** 设置摘要行：左标签右当前值，点开选择弹窗，替代平铺的芯片墙。 */
 @Composable
 private fun OptionRow(label: String, value: String, onClick: () -> Unit) {
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(vertical = 2.dp),
     ) {
         Text(
             label,
-            fontSize = 15.sp,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.weight(1f),
         )
         Text(
             value,
-            fontSize = 14.sp,
+            fontSize = 13.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Icon(
-            Icons.Filled.KeyboardArrowRight,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }

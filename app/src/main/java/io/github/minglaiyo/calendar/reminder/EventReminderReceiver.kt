@@ -60,7 +60,11 @@ class EventReminderReceiver : BroadcastReceiver() {
     /** 到期未 dismissed 的提醒逐条发通知（只看近 7 天，防陈年 fired 行复活）。 */
     private fun notifyDueAlerts(context: Context) {
         if (!SettingsStore.current(context).eventRemindersEnabled) return
-        if (!hasPermission(context, Manifest.permission.READ_CALENDAR)) return
+        if (
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_CALENDAR,
+            ) != PackageManager.PERMISSION_GRANTED) return
         val now = System.currentTimeMillis()
         val alerts = queryAlerts(
             context,
@@ -119,7 +123,11 @@ class EventReminderReceiver : BroadcastReceiver() {
         val alertId = intent.getLongExtra(EXTRA_ALERT_ID, -1L)
         if (alertId >= 0) {
             cancelNotification(context, alertId)
-            if (hasPermission(context, Manifest.permission.WRITE_CALENDAR)) {
+            if (
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.WRITE_CALENDAR,
+                ) == PackageManager.PERMISSION_GRANTED) {
                 val values = ContentValues().apply {
                     put(
                         CalendarContract.CalendarAlerts.STATE,
@@ -172,7 +180,11 @@ class EventReminderReceiver : BroadcastReceiver() {
     )
 
     private fun queryAlertById(context: Context, alertId: Long): AlertInfo? {
-        if (!hasPermission(context, Manifest.permission.READ_CALENDAR)) return null
+        if (
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_CALENDAR,
+            ) != PackageManager.PERMISSION_GRANTED) return null
         return queryAlerts(
             context,
             selection = "${CalendarContract.CalendarAlerts._ID} = ?",
@@ -190,7 +202,11 @@ class EventReminderReceiver : BroadcastReceiver() {
         args: Array<String>,
     ): List<AlertInfo> {
         // 方法内守卫：既防权限中途被撤销，也让 lint MissingPermission 看到检查点。
-        if (!hasPermission(context, Manifest.permission.READ_CALENDAR)) {
+        if (
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_CALENDAR,
+            ) != PackageManager.PERMISSION_GRANTED) {
             return emptyList()
         }
         val rows = mutableListOf<AlertInfo>()
@@ -250,7 +266,11 @@ class EventReminderReceiver : BroadcastReceiver() {
         context: Context,
         eventId: Long,
     ): Triple<String?, Boolean, String?>? {
-        if (!hasPermission(context, Manifest.permission.READ_CALENDAR)) return null
+        if (
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_CALENDAR,
+            ) != PackageManager.PERMISSION_GRANTED) return null
         return try {
             val uri = ContentUris.withAppendedId(
                 CalendarContract.Events.CONTENT_URI,
@@ -287,7 +307,10 @@ class EventReminderReceiver : BroadcastReceiver() {
 
     private fun notify(context: Context, alert: AlertInfo) {
         if (Build.VERSION.SDK_INT >= 33 &&
-            !hasPermission(context, Manifest.permission.POST_NOTIFICATIONS)
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) != PackageManager.PERMISSION_GRANTED
         ) {
             return
         }
@@ -413,10 +436,6 @@ class EventReminderReceiver : BroadcastReceiver() {
     /** requestCode/通知 id 偏移：与特殊日提醒的基数（0/10亿/11亿）错开。 */
     private fun requestOffset(alertId: Long): Int =
         Math.floorMod(alertId, 90_000_000L).toInt()
-
-    private fun hasPermission(context: Context, permission: String): Boolean =
-        ContextCompat.checkSelfPermission(context, permission) ==
-            PackageManager.PERMISSION_GRANTED
 
     private companion object {
         const val CHANNEL_ID = "event_reminders"

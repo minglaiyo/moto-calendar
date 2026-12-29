@@ -32,6 +32,8 @@ data class AppSettings(
     val specialRemindDaysBefore: Int = 0,
     /** 新建生日/纪念/倒计时默认提醒时刻（分钟，540=09:00）。 */
     val specialRemindMinuteOfDay: Int = 9 * 60,
+    /** 生日/纪念/倒计时/独立提醒通知是否振动。 */
+    val reminderVibrate: Boolean = true,
 ) {
     fun sanitized(): AppSettings = copy(
         defaultReminderMinutes = if (defaultReminderMinutes in REMINDER_OPTIONS) {

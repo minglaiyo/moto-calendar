@@ -50,6 +50,10 @@ object SettingsStore {
                 "special_minute_of_day",
                 defaults.specialRemindMinuteOfDay,
             ),
+            reminderVibrate = prefs.getBoolean(
+                "reminder_vibrate",
+                defaults.reminderVibrate,
+            ),
         ).sanitized()
         _state.value = settings
         loaded = true
@@ -77,6 +81,7 @@ object SettingsStore {
             .putInt("default_reminder", next.defaultReminderMinutes)
             .putInt("special_days_before", next.specialRemindDaysBefore)
             .putInt("special_minute_of_day", next.specialRemindMinuteOfDay)
+            .putBoolean("reminder_vibrate", next.reminderVibrate)
             .apply()
     }
 }

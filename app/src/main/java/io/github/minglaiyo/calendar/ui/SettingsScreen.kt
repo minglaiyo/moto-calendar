@@ -58,11 +58,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.minglaiyo.calendar.data.CalendarInfo
 import io.github.minglaiyo.calendar.data.CalendarRepository
 import io.github.minglaiyo.calendar.data.SettingsStore
+import io.github.minglaiyo.calendar.data.SpecialDayRepository
 import io.github.minglaiyo.calendar.domain.AppSettings
+import io.github.minglaiyo.calendar.domain.Backup
 import io.github.minglaiyo.calendar.domain.Ics
+import io.github.minglaiyo.calendar.domain.IcsEvent
 import io.github.minglaiyo.calendar.domain.NightMode
 import io.github.minglaiyo.calendar.domain.firstDayLabel
 import io.github.minglaiyo.calendar.domain.reminderLabel
+import io.github.minglaiyo.calendar.reminder.SpecialDayReminder
 import io.github.minglaiyo.calendar.widget.WidgetUpdater
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -112,6 +116,10 @@ fun SettingsScreen(
     var importCalendarId by remember { mutableStateOf<Long?>(null) }
     var busy by remember { mutableStateOf(false) }
     var showSpecialTimePicker by remember { mutableStateOf(false) }
+    // ics 导入预览（原版导入预览页）：解析后先列出来，确认才落库。
+    var pendingIcs by remember { mutableStateOf<List<IcsEvent>?>(null) }
+    // 本地备份恢复预览：确认后才覆盖设置与特殊日。
+    var pendingBackup by remember { mutableStateOf<Backup.Content?>(null) }
     var choiceDialog by remember { mutableStateOf<String?>(null) }
     var widgetRefreshJob by remember { mutableStateOf<Job?>(null) }
 
@@ -204,21 +212,20 @@ fun SettingsScreen(
         busy = true
         scope.launch {
             try {
-                val result = withContext(Dispatchers.IO) {
+                val events = withContext(Dispatchers.IO) {
                     val text = context.contentResolver.openInputStream(uri)?.use { input ->
                         readIcsText(input)
                     } ?: throw IOException("无法打开文件")
-                    repository.importIcsEvents(Ics.parse(text), calendarId)
+                    Ics.parse(text)
                 }
-                Toast.makeText(
-                    context,
-                    "导入 ${result.imported} 条，跳过重复 ${result.skipped} 条" +
-                        if (result.failed > 0) "，失败 ${result.failed} 条" else "",
-                    Toast.LENGTH_LONG,
-                ).show()
-                runCatching {
-                    onDataChanged()
-                    WidgetUpdater.refreshAll(context)
+                if (events.isEmpty()) {
+                    Toast.makeText(
+                        context,
+                        "文件里没有可导入的事件",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                } else {
+                    pendingIcs = events
                 }
             } catch (e: IcsTooLargeException) {
                 Toast.makeText(
@@ -257,6 +264,131 @@ fun SettingsScreen(
                 throw e
             } catch (e: Exception) {
                 Toast.makeText(context, "导出失败", Toast.LENGTH_LONG).show()
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun confirmIcsImport() {
+        val events = pendingIcs ?: return
+        val calendarId = importCalendarId ?: return
+        pendingIcs = null
+        busy = true
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    repository.importIcsEvents(events, calendarId)
+                }
+                Toast.makeText(
+                    context,
+                    "导入 ${result.imported} 条，跳过重复 ${result.skipped} 条" +
+                        if (result.failed > 0) "，失败 ${result.failed} 条" else "",
+                    Toast.LENGTH_LONG,
+                ).show()
+                runCatching {
+                    onDataChanged()
+                    WidgetUpdater.refreshAll(context)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Toast.makeText(context, "导入失败", Toast.LENGTH_LONG).show()
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    val backupExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain"),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        busy = true
+        scope.launch {
+            try {
+                val count = withContext(Dispatchers.IO) {
+                    val days = SpecialDayRepository(context).load()
+                    val text = Backup.encode(SettingsStore.current(context), days)
+                    val output = context.contentResolver.openOutputStream(uri)
+                        ?: throw IOException("无法打开文件")
+                    output.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+                    days.size
+                }
+                Toast.makeText(
+                    context,
+                    "已备份设置与 $count 条生日/纪念/倒计时/提醒",
+                    Toast.LENGTH_LONG,
+                ).show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Toast.makeText(context, "备份失败", Toast.LENGTH_LONG).show()
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    val backupImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        busy = true
+        scope.launch {
+            try {
+                val content = withContext(Dispatchers.IO) {
+                    val text = context.contentResolver.openInputStream(uri)?.use { input ->
+                        readIcsText(input)
+                    } ?: throw IOException("无法打开文件")
+                    Backup.decode(text)
+                }
+                if (content == null) {
+                    Toast.makeText(
+                        context,
+                        "不是本应用的备份文件，未做任何修改",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                } else {
+                    pendingBackup = content
+                }
+            } catch (e: IcsTooLargeException) {
+                Toast.makeText(context, "文件过大，无法恢复", Toast.LENGTH_LONG).show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Toast.makeText(context, "恢复失败：文件可能已损坏", Toast.LENGTH_LONG)
+                    .show()
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun confirmBackupRestore() {
+        val content = pendingBackup ?: return
+        pendingBackup = null
+        busy = true
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    SettingsStore.update(context) { content.settings }
+                    SpecialDayRepository(context).save(content.specialDays)
+                    SpecialDayReminder.rescheduleAll(context)
+                }
+                Toast.makeText(
+                    context,
+                    "已恢复设置与 ${content.specialDays.size} 条生日/纪念/倒计时/提醒",
+                    Toast.LENGTH_LONG,
+                ).show()
+                runCatching {
+                    onDataChanged()
+                    WidgetUpdater.refreshAll(context)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Toast.makeText(context, "恢复失败", Toast.LENGTH_LONG).show()
             } finally {
                 busy = false
             }
@@ -365,6 +497,14 @@ fun SettingsScreen(
                             settings.specialRemindMinuteOfDay % 60,
                         ),
                         onClick = { showSpecialTimePicker = true },
+                    )
+                    SwitchRow(
+                        label = "提醒振动",
+                        description = "生日/纪念/倒计时/独立提醒通知时振动",
+                        checked = settings.reminderVibrate,
+                        onCheckedChange = {
+                            update { s -> s.copy(reminderVibrate = it) }
+                        },
                     )
                 }
 
@@ -511,7 +651,32 @@ fun SettingsScreen(
                         ) { Text("导出 ics") }
                     }
                     Text(
-                        "导出全部事件（含重复规则与提醒）；导入按 UID 去重，重复导入不翻倍。",
+                        "导出全部事件（含重复规则与提醒）；导入先预览确认，按 UID 去重，" +
+                            "重复导入不翻倍。",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                backupExportLauncher.launch("moto-calendar-backup.txt")
+                            },
+                            enabled = !busy,
+                            shape = RoundedCornerShape(percent = 50),
+                        ) { Text("备份设置与提醒") }
+                        OutlinedButton(
+                            onClick = {
+                                backupImportLauncher.launch(
+                                    arrayOf("text/plain", "application/octet-stream", "*/*"),
+                                )
+                            },
+                            enabled = !busy,
+                            shape = RoundedCornerShape(percent = 50),
+                        ) { Text("恢复备份") }
+                    }
+                    Text(
+                        "备份含显示/提醒等设置与生日、纪念日、倒计时、独立提醒；" +
+                            "系统事件请用上面的 ics 导出。恢复前先预览确认，确认后覆盖现有设置与提醒。",
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -595,6 +760,83 @@ fun SettingsScreen(
                     importCalendarId = writable[index].id
                     choiceDialog = null
                 },
+            )
+        }
+    }
+
+    pendingIcs?.let { events ->
+        val targetName = calendars.firstOrNull { it.id == importCalendarId }
+            ?.displayName ?: "所选日历"
+        CalendarBottomSheet(
+            title = "导入预览",
+            onDismiss = { pendingIcs = null },
+        ) {
+            Text(
+                "共 ${events.size} 条事件，将导入到「${targetName}」；" +
+                    "与已有事件 UID 相同的会跳过。",
+                fontSize = 14.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.padding(bottom = 8.dp))
+            for (event in events.take(20)) {
+                val dateText = if (event.allDay) {
+                    "${event.start.toLocalDate()} 全天"
+                } else {
+                    event.start.toString().replace('T', ' ').take(16)
+                }
+                Text(
+                    text = "· ${event.title.ifBlank { "（无标题）" }}  $dateText" +
+                        if (event.rrule != null) "  重复" else "",
+                    fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(vertical = 3.dp),
+                )
+            }
+            if (events.size > 20) {
+                Text(
+                    "…其余 ${events.size - 20} 条一并导入",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            SheetActionRow(
+                onCancel = { pendingIcs = null },
+                onConfirm = { confirmIcsImport() },
+                confirmLabel = "导入",
+            )
+        }
+    }
+
+    pendingBackup?.let { content ->
+        CalendarBottomSheet(
+            title = "恢复备份",
+            onDismiss = { pendingBackup = null },
+        ) {
+            Text(
+                "备份含 ${content.specialDays.size} 条生日/纪念/倒计时/提醒与一份设置。" +
+                    "确认后将覆盖当前的设置与提醒（系统事件不受影响）。",
+                fontSize = 14.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            for (day in content.specialDays.take(20)) {
+                Text(
+                    text = "· ${day.name}",
+                    fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(vertical = 3.dp),
+                )
+            }
+            if (content.specialDays.size > 20) {
+                Text(
+                    "…其余 ${content.specialDays.size - 20} 条一并恢复",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            SheetActionRow(
+                onCancel = { pendingBackup = null },
+                onConfirm = { confirmBackupRestore() },
+                confirmLabel = "恢复",
             )
         }
     }

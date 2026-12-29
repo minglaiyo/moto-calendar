@@ -15,6 +15,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import io.github.minglaiyo.calendar.MainActivity
 import io.github.minglaiyo.calendar.R
+import io.github.minglaiyo.calendar.data.SettingsStore
 import io.github.minglaiyo.calendar.data.SpecialDayRepository
 import io.github.minglaiyo.calendar.domain.SpecialDay
 import io.github.minglaiyo.calendar.domain.SpecialDays
@@ -33,6 +34,9 @@ import java.time.ZoneId
 object SpecialDayReminder {
 
     private const val CHANNEL_ID = "special_days"
+    // 振动与不振动分两个渠道：渠道的振动属性创建后应用改不了，
+    // 靠切渠道实现设置开关（系统通知设置里仍可逐渠道改，以系统为准）。
+    private const val CHANNEL_ID_VIBRATE = "special_days_vibrate"
     private const val EXTRA_ID = "special_day_id"
 
     /** 通知「稍后 10 分钟」按钮点击（Receiver 收到后排 snooze 闹钟）。 */
@@ -174,13 +178,18 @@ object SpecialDayReminder {
         }
         val manager = appContext.getSystemService(NotificationManager::class.java)
             ?: return
-        manager.createNotificationChannel(
-            NotificationChannel(
-                CHANNEL_ID,
-                "生日纪念与提醒",
-                NotificationManager.IMPORTANCE_DEFAULT,
-            ),
+        val vibrate = SettingsStore.current(appContext).reminderVibrate
+        val channelId = if (vibrate) CHANNEL_ID_VIBRATE else CHANNEL_ID
+        val channel = NotificationChannel(
+            channelId,
+            if (vibrate) "生日纪念与提醒（振动）" else "生日纪念与提醒",
+            NotificationManager.IMPORTANCE_DEFAULT,
         )
+        if (vibrate) {
+            channel.enableVibration(true)
+            channel.vibrationPattern = longArrayOf(0, 250, 150, 250)
+        }
+        manager.createNotificationChannel(channel)
         val today = LocalDate.now()
         val occurrence = SpecialDays.nextOccurrence(day, today, LunarCalendar::lunarToSolar)
         val title = when {
@@ -229,13 +238,16 @@ object SpecialDayReminder {
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val notification = NotificationCompat.Builder(appContext, CHANNEL_ID)
+        val notification = NotificationCompat.Builder(appContext, channelId)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
             .setContentText(
                 day.note.ifBlank { SpecialDays.kindLabel(day.kind) },
             )
             .setAutoCancel(true)
+            .apply {
+                if (vibrate) setVibrate(longArrayOf(0, 250, 150, 250))
+            }
             .setContentIntent(contentIntent)
             .addAction(
                 R.drawable.ic_notification,

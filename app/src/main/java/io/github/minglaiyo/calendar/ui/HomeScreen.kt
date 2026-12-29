@@ -541,7 +541,6 @@ fun HomeScreen(
                     today = state.today,
                     showAlmanac = settings.showAlmanac,
                     onAlmanacClick = { stableNavigate("almanac") },
-                    onDateCalcClick = { stableNavigate("dateCalc") },
                     onSpecialsClick = { stableOpenSpecials(null, false) },
                     modifier = Modifier.padding(horizontal = 20.dp),
                 )
@@ -575,7 +574,6 @@ fun HomeScreen(
                     summaryToday = state.today,
                     showAlmanac = settings.showAlmanac,
                     onAlmanacClick = { stableNavigate("almanac") },
-                    onDateCalcClick = { stableNavigate("dateCalc") },
                     onSpecialsClick = { stableOpenSpecials(null, false) },
                     rangeDays = 60,
                     modifier = Modifier.weight(1f),
@@ -677,7 +675,6 @@ fun HomeScreen(
                 summaryToday = state.today,
                 showAlmanac = settings.showAlmanac,
                 onAlmanacClick = { stableNavigate("almanac") },
-                onDateCalcClick = { stableNavigate("dateCalc") },
                 onSpecialsClick = { stableOpenSpecials(null, false) },
                 modifier = Modifier
                     .weight(1f)
@@ -705,10 +702,6 @@ fun HomeScreen(
             DayActionRow("生日 · 纪念 · 倒计时", "查看全部") {
                 dayActionEpoch = null
                 openSpecials(null, autoNew = false)
-            }
-            DayActionRow("日期推算", "以这一天为基准") {
-                dayActionEpoch = null
-                screen = "dateCalc"
             }
         }
     }
@@ -852,6 +845,10 @@ private fun TopBar(
                 DropdownMenuItem(
                     text = { Text("议程视图") },
                     onClick = { menuOpen = false; onSetViewMode(CalendarViewMode.AGENDA) },
+                )
+                DropdownMenuItem(
+                    text = { Text("日期推算") },
+                    onClick = { menuOpen = false; onNavigate("dateCalc") },
                 )
                 DropdownMenuItem(
                     text = { Text("设置") },
@@ -1096,7 +1093,7 @@ private fun DayCell(
                     Modifier
                 },
             )
-            // 长按月格出该日操作底页：新建事件/生日纪念/推算都在表内，黄历点选中日进入。
+            // 长按月格出该日操作底页：新建事件/生日纪念在表内，黄历点选中日进入，推算在顶栏菜单。
             .combinedClickable(
                 role = Role.Button,
                 onClick = { onSelect(date) },
@@ -1183,8 +1180,8 @@ private fun DayCell(
 
 /**
  * 首页选中日摘要条：点选中日/农历行进黄历·节日，
- * 点「距今天」胶囊进日期推算，下方一行直达生日·纪念·倒计时/推算，
- * 不再塞顶栏菜单。长按日期格另有该日操作底页。
+ * 下方一行直达生日·纪念·倒计时。日期推算在顶栏菜单。
+ * 长按日期格另有该日操作底页。
  */
 @Composable
 private fun SelectedDaySummary(
@@ -1192,7 +1189,6 @@ private fun SelectedDaySummary(
     today: LocalDate,
     showAlmanac: Boolean,
     onAlmanacClick: () -> Unit,
-    onDateCalcClick: () -> Unit,
     onSpecialsClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1237,7 +1233,6 @@ private fun SelectedDaySummary(
                             MaterialTheme.colorScheme.primaryContainer
                         },
                     )
-                    .clickable(role = Role.Button, onClick = onDateCalcClick)
                     .padding(horizontal = 14.dp, vertical = 7.dp),
             ) {
                 Text(
@@ -1257,7 +1252,6 @@ private fun SelectedDaySummary(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             DayEntryChip("生日 · 纪念 · 倒计时", onSpecialsClick)
-            DayEntryChip("日期推算", onDateCalcClick)
         }
     }
 }
@@ -1303,7 +1297,6 @@ private fun Agenda(
     summaryToday: LocalDate = LocalDate.now(),
     showAlmanac: Boolean = true,
     onAlmanacClick: () -> Unit = {},
-    onDateCalcClick: () -> Unit = {},
     onSpecialsClick: () -> Unit = {},
     rangeDays: Long = 0L,
     modifier: Modifier = Modifier,
@@ -1347,7 +1340,6 @@ private fun Agenda(
                     today = summaryToday,
                     showAlmanac = showAlmanac,
                     onAlmanacClick = onAlmanacClick,
-                    onDateCalcClick = onDateCalcClick,
                     onSpecialsClick = onSpecialsClick,
                 )
             }

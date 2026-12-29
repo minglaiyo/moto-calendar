@@ -106,19 +106,7 @@ fun AlmanacScreen(
                     modifier = Modifier.weight(1f),
                 )
                 if (date != today) {
-                    Text(
-                        text = "回今天",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(percent = 50))
-                            .background(MaterialTheme.colorScheme.primaryContainer)
-                            .clickable(role = Role.Button) {
-                                dateEpoch = today.toEpochDay()
-                            }
-                            .padding(horizontal = 14.dp, vertical = 7.dp),
-                    )
+                    TodayLogoButton { dateEpoch = today.toEpochDay() }
                 }
             }
             // 黄历/节日分段切换（原版为两个独立页，入口合并故用分段页签）。

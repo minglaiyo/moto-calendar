@@ -40,6 +40,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -65,7 +67,7 @@ internal fun TopBar(
     onSetViewMode: (CalendarViewMode) -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    // 顶栏只保留原有部分：大标题 + 回今天胶囊 + ⋮，无后加的常驻切换行。
+    // 顶栏只保留原有部分：大标题 + 「今」字圆形按钮 + ⋮，无后加的常驻切换行。
     Column(modifier = Modifier.fillMaxWidth()) {
     Row(
         modifier = Modifier
@@ -106,21 +108,11 @@ internal fun TopBar(
                 }
                 .padding(vertical = 6.dp, horizontal = 4.dp),
         )
-        // 原版回今天是顶栏常驻按钮（allinone_menu_backtoday），不藏菜单；
-        // 已在今天则不显示。
+        // 原版回今天是顶栏常驻按钮（allinone_menu_backtoday），只有一个「今」字
+        // 圆形 logo，不藏菜单；已在今天则不显示。
         if (selectedDate != today || visibleMonth != YearMonth.from(today)) {
             Spacer(Modifier.width(8.dp))
-            Text(
-                text = "回今天",
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(percent = 50))
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .clickable(role = Role.Button, onClick = onToday)
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-            )
+            TodayLogoButton(onClick = onToday)
         }
         Box {
             IconButton(onClick = { menuOpen = true }) {
@@ -506,5 +498,27 @@ internal fun DayCell(
                 .padding(horizontal = 3.dp, vertical = 1.dp),
         )
     }
+    }
+}
+
+/** 原版回今天 logo：圆形底 + 单个「今」字，无文字胶囊。 */
+@Composable
+internal fun TodayLogoButton(onClick: () -> Unit) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(40.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+            .semantics { contentDescription = "回今天" }
+            .clickable(role = Role.Button, onClick = onClick),
+    ) {
+        Text(
+            text = "今",
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
     }
 }

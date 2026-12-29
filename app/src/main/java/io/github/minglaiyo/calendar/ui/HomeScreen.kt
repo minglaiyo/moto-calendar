@@ -177,7 +177,6 @@ fun HomeScreen(
     val notificationLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { }
-    var almanacEpoch by rememberSaveable { mutableStateOf<Long?>(null) }
     fun openSpecials(
         date: LocalDate?,
         autoNew: Boolean,
@@ -190,10 +189,6 @@ fun HomeScreen(
         specialsInitialId = initialId
         specialsInitialKind = kind
         screen = "specials"
-    }
-    fun openAlmanac(date: LocalDate) {
-        almanacEpoch = date.toEpochDay()
-        screen = "almanac"
     }
 
     fun openEditorNew(date: LocalDate = state.selectedDate, hour: Int? = null) {
@@ -320,10 +315,7 @@ fun HomeScreen(
     }
     val navigateLatest = rememberUpdatedState { target: String -> screen = target }
     val stableNavigate = remember { { target: String -> navigateLatest.value(target) } }
-    val openAlmanacLatest = rememberUpdatedState { date: LocalDate -> openAlmanac(date) }
-    val stableOpenAlmanac = remember {
-        { date: LocalDate -> openAlmanacLatest.value(date) }
-    }
+    val stableOpenAlmanac = remember { { navigateLatest.value("almanac") } }
     val stableSelectDate = remember(viewModel) { { date: LocalDate -> viewModel.selectDate(date) } }
     val stableGoToday = remember(viewModel) { { viewModel.goToday() } }
     val stableToggleCollapsed: () -> Unit = remember {
@@ -462,7 +454,7 @@ fun HomeScreen(
         }
         "almanac" -> {
             AlmanacScreen(
-                initialDate = almanacEpoch?.let { LocalDate.ofEpochDay(it) } ?: state.selectedDate,
+                initialDate = state.selectedDate,
                 onBack = { screen = "home" },
                 onPickDate = { date ->
                     viewModel.selectDate(date)
@@ -1052,7 +1044,7 @@ private fun MonthGrid(
     showFestival: Boolean,
     onSelect: (LocalDate) -> Unit,
     showAlmanac: Boolean,
-    onAlmanacClick: (LocalDate) -> Unit,
+    onAlmanacClick: () -> Unit,
     onLongPress: (LocalDate) -> Unit,
 ) {
     // 参数收窄：非选中月的 selectedDay 恒为 -1，点选日期时相邻月页整页跳过重组。
@@ -1119,7 +1111,7 @@ private fun WeekStrip(
     showFestival: Boolean,
     onSelect: (LocalDate) -> Unit,
     showAlmanac: Boolean,
-    onAlmanacClick: (LocalDate) -> Unit,
+    onAlmanacClick: () -> Unit,
     showWeekNumber: Boolean,
     onShiftWeek: (Long) -> Unit,
     onLongPress: (LocalDate) -> Unit,
@@ -1179,7 +1171,7 @@ private fun DayCell(
     showFestival: Boolean,
     onSelect: (LocalDate) -> Unit,
     showAlmanac: Boolean,
-    onAlmanacClick: (LocalDate) -> Unit,
+    onAlmanacClick: () -> Unit,
     onLongPress: (LocalDate) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1244,7 +1236,7 @@ private fun DayCell(
             .combinedClickable(
                 role = Role.Button,
                 onClick = {
-                    if (isSelected && showAlmanac) onAlmanacClick(date) else onSelect(date)
+                    if (isSelected && showAlmanac) onAlmanacClick() else onSelect(date)
                 },
                 onLongClick = { onLongPress(date) },
             ),
@@ -1337,7 +1329,7 @@ private fun SelectedDaySummary(
     selectedDate: LocalDate,
     today: LocalDate,
     showAlmanac: Boolean,
-    onAlmanacClick: (LocalDate) -> Unit,
+    onAlmanacClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val days = remember(selectedDate, today) { ChronoUnit.DAYS.between(today, selectedDate) }
@@ -1351,7 +1343,7 @@ private fun SelectedDaySummary(
                     .clip(RoundedCornerShape(12.dp))
                     .then(
                         if (showAlmanac) {
-                            Modifier.clickable(role = Role.Button) { onAlmanacClick(selectedDate) }
+                            Modifier.clickable(role = Role.Button, onClick = onAlmanacClick)
                         } else {
                             Modifier
                         },
@@ -1423,7 +1415,7 @@ private fun Agenda(
     summaryDate: LocalDate? = null,
     summaryToday: LocalDate = LocalDate.now(),
     showAlmanac: Boolean = true,
-    onAlmanacClick: (LocalDate) -> Unit = {},
+    onAlmanacClick: () -> Unit = {},
     onSpecialsClick: (Long?) -> Unit = {},
     rangeDays: Long = 0L,
     modifier: Modifier = Modifier,
@@ -1518,7 +1510,7 @@ private fun Agenda(
             }
             if (day.mark != null || day.festivals.isNotEmpty()) {
                 item(key = "festival-${day.date}") {
-                    FestivalAgendaCard(day, onClick = { onAlmanacClick(day.date) })
+                    FestivalAgendaCard(day, onClick = onAlmanacClick)
                 }
             }
             items(

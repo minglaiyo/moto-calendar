@@ -759,7 +759,7 @@ private fun TopBar(
             .padding(start = 18.dp, end = 4.dp, top = 12.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // 原版标题可点：月/周视图点标题进年视图，年视图点标题回月视图。
+        // 原版标题可点：月视图点标题进年视图，年视图点标题回月视图。
         // 标题与「回今天」/「⋮」同一行，省掉原版单独一行的顶栏空间。
         Text(
             text = if (viewMode == CalendarViewMode.YEAR) {
@@ -829,19 +829,6 @@ private fun TopBar(
                 DropdownMenuItem(
                     text = { Text("搜索") },
                     onClick = { menuOpen = false; onNavigate("search") },
-                )
-                DropdownMenuItem(
-                    text = { Text(if (viewMode == CalendarViewMode.WEEK) "月视图" else "周视图") },
-                    onClick = {
-                        menuOpen = false
-                        onSetViewMode(
-                            if (viewMode == CalendarViewMode.WEEK) {
-                                CalendarViewMode.MONTH
-                            } else {
-                                CalendarViewMode.WEEK
-                            },
-                        )
-                    },
                 )
                 DropdownMenuItem(
                     text = { Text("年视图") },

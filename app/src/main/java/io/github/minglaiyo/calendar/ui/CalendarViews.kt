@@ -886,10 +886,10 @@ private fun eventContentColor(event: CalendarEvent): Color =
     MaterialTheme.colorScheme.onSurface
 
 /**
- * 年视图（原版 activity_full_year_by_month 整页 ViewPager + year_grid_layout
- * 12 月网格逻辑）：3 列 × 4 行迷你月平铺在页面底色上，不再每格一张卡；
- * 左右滑/箭头切年，点月份标题进月视图，点某天选中并进月视图。
- * 补位日留空（原版迷你月只画本月日期），今天动态主色圆，选中日描边框。
+ * 年视图：2 列迷你月卡纵向滚动（3 列时每格太窄，大字体下两位数日期
+ * 会被挤到换行竖排）；左右滑/箭头切年，点月份标题进月视图，
+ * 点某天选中并进月视图。补位日留空，今天动态主色圆，选中日描边框。
+ * 所有日期/星期文字单行不换行，杜绝挤压竖排。
  */
 @Composable
 fun YearView(
@@ -922,12 +922,7 @@ fun YearView(
                 .padding(start = 20.dp, end = 8.dp, top = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = "${year}年",
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
+            // 年份已在顶栏大标题显示，这里只留今年标记与切年箭头，不重复。
             if (year == today.year) {
                 Text(
                     text = "今年",
@@ -935,7 +930,6 @@ fun YearView(
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                     modifier = Modifier
-                        .padding(start = 8.dp)
                         .clip(RoundedCornerShape(percent = 50))
                         .background(MaterialTheme.colorScheme.primaryContainer)
                         .padding(horizontal = 8.dp, vertical = 3.dp),
@@ -956,11 +950,11 @@ fun YearView(
             }
         }
         LazyVerticalGrid(
-            columns = GridCells.Fixed(3),
+            columns = GridCells.Fixed(2),
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             items(CalendarDates.yearMonths(year), key = { it.toString() }) { month ->
                 // 参数收窄到本月：选中日变化时只有新旧两个迷你月重组，
@@ -1010,17 +1004,15 @@ private fun MiniMonth(
         modifier = Modifier
             .fillMaxWidth()
             .clip(sectionShape)
-            .then(
+            .background(
                 if (isSelectedMonth) {
-                    Modifier.background(
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
-                        sectionShape,
-                    )
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
                 } else {
-                    Modifier
+                    MaterialTheme.colorScheme.surfaceContainerLow
                 },
+                sectionShape,
             )
-            .padding(horizontal = 6.dp, vertical = 8.dp),
+            .padding(horizontal = 10.dp, vertical = 10.dp),
     ) {
         // 月份标题整行可点进月视图；本月标题走动态主色（不再借节日红）。
         Row(
@@ -1033,7 +1025,9 @@ private fun MiniMonth(
         ) {
             Text(
                 text = "${month.monthValue}月",
-                fontSize = 15.sp,
+                fontSize = 16.sp,
+                maxLines = 1,
+                softWrap = false,
                 fontWeight = FontWeight.Bold,
                 color = if (isCurrentMonth) {
                     MaterialTheme.colorScheme.primary
@@ -1061,7 +1055,9 @@ private fun MiniMonth(
                     text = CalendarDates.weekdayName(dayOfWeek),
                     modifier = Modifier.weight(1f),
                     textAlign = TextAlign.Center,
-                    fontSize = 9.sp,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    softWrap = false,
                     color = if (dayOfWeek.value >= 6) {
                         festivalColor
                     } else {
@@ -1080,7 +1076,7 @@ private fun MiniMonth(
                         Spacer(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(26.dp),
+                                .height(30.dp),
                         )
                         continue
                     }
@@ -1090,7 +1086,7 @@ private fun MiniMonth(
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .height(26.dp)
+                            .height(30.dp)
                             .clip(shape)
                             .then(
                                 if (isSelected) {
@@ -1113,7 +1109,7 @@ private fun MiniMonth(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(18.dp)
+                                .size(22.dp)
                                 .clip(CircleShape)
                                 .then(
                                     if (isToday) {
@@ -1128,8 +1124,10 @@ private fun MiniMonth(
                         ) {
                             Text(
                                 text = date.dayOfMonth.toString(),
-                                fontSize = 11.sp,
-                                lineHeight = 12.sp,
+                                fontSize = 13.sp,
+                                lineHeight = 14.sp,
+                                maxLines = 1,
+                                softWrap = false,
                                 fontWeight = if (isToday) {
                                     FontWeight.ExtraBold
                                 } else {
@@ -1144,7 +1142,7 @@ private fun MiniMonth(
                         }
                         Box(
                             modifier = Modifier
-                                .size(3.dp)
+                                .size(4.dp)
                                 .clip(CircleShape)
                                 .background(
                                     if (date.dayOfMonth in eventDays) {

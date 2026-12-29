@@ -36,6 +36,22 @@ android {
         }
     }
 
+    // 双版本：local 本地版（无网络权限，包名不变）/ online 联网版
+    // （包名加 .online 可与本地版并存，节假日数据自动更新）。
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("local") {
+            dimension = "distribution"
+            buildConfigField("boolean", "ONLINE", "false")
+        }
+        create("online") {
+            dimension = "distribution"
+            applicationIdSuffix = ".online"
+            versionNameSuffix = "-online"
+            buildConfigField("boolean", "ONLINE", "true")
+        }
+    }
+
     buildTypes {
         release {
             signingConfig = signingConfigs.findByName("release")
@@ -50,6 +66,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     compileOptions {

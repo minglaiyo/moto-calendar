@@ -29,6 +29,18 @@ data class HolidayPack(
         }
     }
 
+    /** 序列化回数据包 JSON（联网拉取后落盘用，与 [parse] 互逆）。 */
+    fun toJson(): String {
+        fun md(date: LocalDate) = "${date.monthValue}-${date.dayOfMonth}"
+        val rest = rests.joinToString(",") {
+            "{\"name\":\"${it.name}\",\"start\":\"${md(it.start)}\",\"end\":\"${md(it.end)}\"}"
+        }
+        val work = works.joinToString(",") {
+            "{\"name\":\"${it.name}\",\"date\":\"${md(it.date)}\"}"
+        }
+        return "{\"year\":$year,\"rest\":[$rest],\"work\":[$work]}"
+    }
+
     companion object {
         private const val MAX_ITEMS = 60
         private const val MIN_YEAR = 2020
@@ -78,6 +90,54 @@ data class HolidayPack(
             if (works.any { it.date in restDates }) return null
             if (works.distinctBy { it.date }.size != works.size) return null
             return HolidayPack(year, rests, works)
+        }
+
+        /**
+         * 解析 holiday-cn 公开数据（联网版数据源）：{"year":2027,"days":[
+         * {"name":"元旦","date":"2027-01-01","isOffDay":true},…]}。
+         * 连续同名休假日合并为区间；只取该年内的日期（跨年段归各自年份文件）。
+         * 校验不过返回 null，调用方保留旧数据。
+         */
+        fun parseHolidayCn(text: String): HolidayPack? {
+            val parsed = try {
+                MiniJson.parse(text)
+            } catch (_: IllegalArgumentException) {
+                return null
+            }
+            val root = parsed as? Map<*, *> ?: return null
+            val year = (root["year"] as? Long)?.toInt() ?: return null
+            if (year !in MIN_YEAR..MAX_YEAR) return null
+            val days = root["days"] as? List<*> ?: return null
+            if (days.isEmpty() || days.size > MAX_ITEMS * 8) return null
+            val off = mutableListOf<Pair<String, LocalDate>>()
+            val works = mutableListOf<Work>()
+            for (item in days) {
+                val map = item as? Map<*, *> ?: return null
+                val name = map.nonBlankString("name") ?: return null
+                val date = try {
+                    LocalDate.parse(map["date"] as? String ?: return null)
+                } catch (_: Exception) {
+                    return null
+                }
+                if (date.year != year) continue
+                when (map["isOffDay"]) {
+                    true -> off += name to date
+                    false -> works += Work(name, date)
+                    else -> return null
+                }
+            }
+            if (off.isEmpty()) return null
+            val rests = mutableListOf<Rest>()
+            for ((name, date) in off.sortedBy { it.second }) {
+                val last = rests.lastOrNull()
+                if (last != null && last.name == name && last.end.plusDays(1) == date) {
+                    rests[rests.lastIndex] = last.copy(end = date)
+                } else {
+                    rests += Rest(name, date, date)
+                }
+            }
+            // 复用数据包校验：序列化再 parse，重叠/调休落休假等一并拦下。
+            return parse(HolidayPack(year, rests, works).toJson())
         }
 
         private fun Map<*, *>.nonBlankString(key: String): String? =

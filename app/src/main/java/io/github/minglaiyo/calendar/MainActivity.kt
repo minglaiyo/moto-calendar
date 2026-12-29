@@ -6,6 +6,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import io.github.minglaiyo.calendar.data.HolidaySync
 import io.github.minglaiyo.calendar.data.SettingsStore
 import io.github.minglaiyo.calendar.reminder.SpecialDayReminder
 import io.github.minglaiyo.calendar.ui.HomeScreen
@@ -25,6 +26,8 @@ class MainActivity : ComponentActivity() {
         // 生日/纪念/倒计时闹钟全量重排（覆盖系统清理/时区变化等情况）。
         SpecialDayReminder.rescheduleAll(this)
         WidgetUpdater.refreshAll(this)
+        // 联网版：节假日数据每两个月自动更新（本地版无此任务、无网络权限）。
+        if (BuildConfig.ONLINE) HolidaySync.schedule(this)
         setContent {
             val settings by SettingsStore.state.collectAsState()
             MotoCalendarTheme(settings = settings) {

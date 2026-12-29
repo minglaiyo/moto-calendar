@@ -52,7 +52,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.minglaiyo.calendar.data.CalendarInfo
 import io.github.minglaiyo.calendar.data.CalendarRepository
+import io.github.minglaiyo.calendar.BuildConfig
 import io.github.minglaiyo.calendar.data.HolidayPackStore
+import io.github.minglaiyo.calendar.data.HolidaySync
 import io.github.minglaiyo.calendar.data.SettingsStore
 import io.github.minglaiyo.calendar.data.SpecialDayRepository
 import io.github.minglaiyo.calendar.domain.AppSettings
@@ -67,7 +69,9 @@ import io.github.minglaiyo.calendar.domain.reminderLabel
 import io.github.minglaiyo.calendar.reminder.SpecialDayReminder
 import io.github.minglaiyo.calendar.widget.WidgetUpdater
 import java.io.IOException
+import java.time.Instant
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -120,6 +124,11 @@ fun SettingsScreen(
     var pendingLineImport by remember { mutableStateOf<LineEvents.Result?>(null) }
     // 已导入的节假日数据包（按年份展示）。
     var holidayPacks by remember { mutableStateOf(HolidayPackStore.loadAll(context)) }
+    // 本地版节假日数据临近过期提醒（可关闭）；联网版上次自动/手动更新时间。
+    var showExpiryWarning by remember {
+        mutableStateOf(!BuildConfig.ONLINE && HolidaySync.shouldWarnExpiry(context))
+    }
+    var lastHolidaySync by remember { mutableStateOf(HolidaySync.lastSyncMillis(context)) }
     // 本地备份恢复预览：确认后才覆盖设置与特殊日。
     var pendingBackup by remember { mutableStateOf<Backup.Content?>(null) }
     var choiceDialog by remember { mutableStateOf<String?>(null) }
@@ -442,6 +451,42 @@ fun SettingsScreen(
         }
     }
 
+    // 联网版手动刷新节假日数据：失败保留旧数据并提示。
+    fun refreshHolidayData() {
+        busy = true
+        scope.launch {
+            try {
+                val updated = withContext(Dispatchers.IO) { HolidaySync.syncNow(context) }
+                if (updated.isEmpty()) {
+                    Toast.makeText(
+                        context,
+                        "更新失败，已保留现有节假日数据",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                } else {
+                    holidayPacks = HolidayPackStore.loadAll(context)
+                    lastHolidaySync = HolidaySync.lastSyncMillis(context)
+                    Toast.makeText(
+                        context,
+                        "节假日数据已更新：${updated.joinToString("、") { "$it 年" }}",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    runCatching { WidgetUpdater.refreshAll(context) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                Toast.makeText(
+                    context,
+                    "更新失败，已保留现有节假日数据",
+                    Toast.LENGTH_LONG,
+                ).show()
+            } finally {
+                busy = false
+            }
+        }
+    }
+
     val backupExportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/plain"),
     ) { uri ->
@@ -615,8 +660,41 @@ fun SettingsScreen(
                     )
                 }
 
-                // 节假日数据包：内置近年数据，新年份通知公布后用户可手动导入 JSON。
+                // 节假日数据：本地版手动导入数据包（临近过期提醒）；
+                // 联网版每两个月自动更新，也可手动刷新。
                 SettingsCard(title = "节假日数据") {
+                    if (showExpiryWarning) {
+                        SettingsInfoRow(
+                            label = "数据即将过期",
+                            value = "当前数据覆盖到 ${HolidaySync.latestCoveredYear(context)} 年，" +
+                                "新年份公布后请导入新数据包",
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                HolidaySync.dismissExpiryWarning(context)
+                                showExpiryWarning = false
+                            },
+                            shape = RoundedCornerShape(percent = 50),
+                        ) { Text("知道了，不再提醒") }
+                    }
+                    if (BuildConfig.ONLINE) {
+                        SettingsInfoRow(
+                            label = "自动更新",
+                            value = if (lastHolidaySync == 0L) {
+                                "每两个月自动更新，尚未更新过"
+                            } else {
+                                "每两个月自动更新，上次 " + DateTimeFormatter
+                                    .ofPattern("yyyy-MM-dd HH:mm")
+                                    .withZone(ZoneId.systemDefault())
+                                    .format(Instant.ofEpochMilli(lastHolidaySync))
+                            },
+                        )
+                        Button(
+                            onClick = { refreshHolidayData() },
+                            enabled = !busy,
+                            shape = RoundedCornerShape(percent = 50),
+                        ) { Text("立即更新节假日数据") }
+                    }
                     SettingsInfoRow(
                         label = "已导入",
                         value = if (holidayPacks.isEmpty()) {

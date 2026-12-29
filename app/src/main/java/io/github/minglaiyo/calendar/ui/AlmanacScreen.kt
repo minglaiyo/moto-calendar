@@ -19,8 +19,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DatePicker
@@ -62,7 +60,7 @@ import java.time.temporal.ChronoUnit
  * 黄历页 / 节日页（对齐原版 AlmanacActivity / FestivalLunarActivity 布局思路）：
  * - 原版黄历是工具栏 + 内容容器（activity_almanac），宜忌、彭祖百忌、
  *   相冲岁煞、胎神占方、节气逐项成行；此处同序逐行列，日期头大号日数，
- *   左右滑 / 箭头换日，点日期头弹底页选日，顶栏常驻「回今天」。
+ *   左右滑换日（无箭头），点日期头弹底页选日；回今天只在首页月视图。
  * - 原版节日是工具栏 + 头图 + 列表（festivallunar，fastScroll），点条目进
  *   节日详情长文（FestivalDetail）；此处头图换动态取色渐变横幅（不搬原图），
  *   列表按月分组，点条目弹详情底页，再点「查看该日」回首页选中。
@@ -77,7 +75,6 @@ fun AlmanacScreen(
     var tab by rememberSaveable { mutableStateOf("almanac") }
     var dateEpoch by rememberSaveable { mutableStateOf(initialDate.toEpochDay()) }
     val date = LocalDate.ofEpochDay(dateEpoch)
-    val today = LocalDate.now()
 
     Scaffold(
         modifier = predictiveBackModifier(onBack = onBack),
@@ -88,7 +85,7 @@ fun AlmanacScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            // 原版工具栏：返回 + 标题左对齐；回今天常驻右上（同首页顶栏逻辑）。
+            // 原版工具栏：返回 + 标题左对齐；回今天只保留首页月视图一个，此处不放。
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -105,9 +102,6 @@ fun AlmanacScreen(
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f),
                 )
-                if (date != today) {
-                    TodayLogoButton { dateEpoch = today.toEpochDay() }
-                }
             }
             // 黄历/节日分段切换（原版为两个独立页，入口合并故用分段页签）。
             Row(
@@ -214,12 +208,6 @@ private fun AlmanacPage(
         // 日期头：大号日数 + 年月星期/农历（原版提醒页大数字头的同款排法）。
         AlmanacCard {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { onShiftDay(-1) }) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                        contentDescription = "前一天",
-                    )
-                }
                 Row(
                     modifier = Modifier
                         .weight(1f)
@@ -258,12 +246,6 @@ private fun AlmanacPage(
                             modifier = Modifier.padding(top = 2.dp),
                         )
                     }
-                }
-                IconButton(onClick = { onShiftDay(1) }) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = "后一天",
-                    )
                 }
             }
             if (mark != null || festivals.isNotEmpty()) {

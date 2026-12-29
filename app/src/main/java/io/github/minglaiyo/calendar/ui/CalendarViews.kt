@@ -20,12 +20,6 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material3.Button
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -118,7 +112,7 @@ internal fun allDayNominalDates(
 
 /**
  * 年视图：2 列迷你月卡纵向滚动（3 列时每格太窄，大字体下两位数日期
- * 会被挤到换行竖排）；左右滑/箭头切年，点月份标题进月视图，
+ * 会被挤到换行竖排）；整页左右滑切年（无箭头），点月份标题进月视图，
  * 点某天选中并进月视图。补位日留空，今天动态主色圆，选中日描边框。
  * 所有日期/星期文字单行不换行，杜绝挤压竖排。
  */
@@ -134,26 +128,29 @@ fun YearView(
     modifier: Modifier = Modifier,
 ) {
     val year = selectedDate.year
-    Column(modifier = modifier.fillMaxWidth()) {
-        // 原版整页左右滑切年；滑动区放导航行，年网格保留竖滚，箭头作入口保留。
-        var dragX by remember { mutableStateOf(0f) }
+    // 整页左右滑切年（无箭头）：横滑手势挂整列，年网格竖滚不受影响。
+    var dragX by remember { mutableStateOf(0f) }
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures(
+                    onDragStart = { dragX = 0f },
+                    onDragEnd = {
+                        if (dragX < -80f) onShiftYear(1)
+                        if (dragX > 80f) onShiftYear(-1)
+                    },
+                    onHorizontalDrag = { _, amount -> dragX += amount },
+                )
+            },
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .pointerInput(Unit) {
-                    detectHorizontalDragGestures(
-                        onDragStart = { dragX = 0f },
-                        onDragEnd = {
-                            if (dragX < -80f) onShiftYear(1)
-                            if (dragX > 80f) onShiftYear(-1)
-                        },
-                        onHorizontalDrag = { _, amount -> dragX += amount },
-                    )
-                }
                 .padding(start = 20.dp, end = 8.dp, top = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // 年份已在顶栏大标题显示，这里只留今年标记与切年箭头，不重复。
+            // 年份已在顶栏大标题显示，这里只留今年标记，不重复。
             if (year == today.year) {
                 Text(
                     text = "今年",
@@ -167,18 +164,6 @@ fun YearView(
                 )
             }
             Spacer(Modifier.weight(1f))
-            IconButton(onClick = { onShiftYear(-1) }) {
-                Icon(
-                    Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                    contentDescription = "上一年",
-                )
-            }
-            IconButton(onClick = { onShiftYear(1) }) {
-                Icon(
-                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = "下一年",
-                )
-            }
         }
         LazyVerticalGrid(
             columns = GridCells.Fixed(2),

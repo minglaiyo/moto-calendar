@@ -97,9 +97,11 @@ internal fun TopBar(
                 .weight(1f)
                 .padding(vertical = 6.dp, horizontal = 4.dp),
         )
-        // 回今天是顶栏常驻按钮，只有一个「今」字 MD3 tonal 圆形 logo，
-        // 不藏菜单；已在今天则不显示。
-        if (selectedDate != today || visibleMonth != YearMonth.from(today)) {
+        // 回今天只保留首页月视图一个：「今」字 MD3 tonal 圆形 logo，
+        // 年/议程视图与黄历页都不放；已在今天则不显示。
+        if (viewMode == CalendarViewMode.MONTH &&
+            (selectedDate != today || visibleMonth != YearMonth.from(today))
+        ) {
             Spacer(Modifier.width(8.dp))
             TodayLogoButton(onClick = onToday)
         }

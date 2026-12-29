@@ -438,7 +438,7 @@ object Ics {
             event.recurrenceIdMillis?.let { millis ->
                 val instant = Instant.ofEpochMilli(millis)
                 if (event.allDay) {
-                    val date = LocalDate.ofInstant(instant, ZoneOffset.UTC)
+                    val date = instant.atZone(ZoneOffset.UTC).toLocalDate()
                     line("RECURRENCE-ID;VALUE=DATE:${date.format(DATE_FORMAT)}")
                 } else {
                     line("RECURRENCE-ID:${UTC_FORMAT.format(instant)}")

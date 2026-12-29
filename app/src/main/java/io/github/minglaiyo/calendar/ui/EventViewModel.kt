@@ -17,6 +17,7 @@ import io.github.minglaiyo.calendar.domain.encodeToString
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
+import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -158,6 +159,22 @@ class EventViewModel(
                 it.copy(loading = false, calendars = calendars, editorDraft = draft)
             }
         }
+    }
+
+    /**
+     * 统一新建页在日程与生日/纪念/倒计时/提醒间切换时同步名称与日期：
+     * 切回日程时标题与开始日跟上特殊日表单，起止时刻与时长不变。
+     */
+    fun syncCreateFields(title: String, date: LocalDate) {
+        val draft = currentDraft ?: return
+        val shift = ChronoUnit.DAYS.between(draft.start.toLocalDate(), date)
+        val synced = draft.copy(
+            title = title,
+            start = draft.start.plusDays(shift),
+            end = draft.end.plusDays(shift),
+        )
+        currentDraft = synced
+        onDraftChanged(synced)
     }
 
     fun prepareEditDraft(eventId: Long) {

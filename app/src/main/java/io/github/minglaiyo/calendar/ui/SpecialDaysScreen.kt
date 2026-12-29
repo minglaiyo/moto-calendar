@@ -848,13 +848,20 @@ internal fun specialDateLabel(day: SpecialDay): String {
 }
 
 @Composable
-private fun SpecialDayEditor(
+internal fun SpecialDayEditor(
     initial: SpecialDay?,
     initialKind: SpecialKind,
     initialDate: LocalDate? = null,
     onBack: () -> Unit,
     onSave: (SpecialDay) -> Unit,
     onDelete: (Long) -> Unit,
+    // 统一新建页：非 null 时顶部是日程/生日/纪念/倒计时/提醒五类切换，
+    // 切回日程经 onCreateFieldsChange 把名称/日期同步回日程草稿；
+    // 特殊日之间切换只换 kind，表单状态不丢。initialName 为日程侧已填标题。
+    createType: String? = null,
+    onCreateTypeChange: ((String) -> Unit)? = null,
+    onCreateFieldsChange: ((String, LocalDate) -> Unit)? = null,
+    initialName: String = "",
 ) {
     var kind by rememberSaveable(
         stateSaver = Saver<SpecialKind, String>(
@@ -862,7 +869,7 @@ private fun SpecialDayEditor(
             restore = { SpecialKind.valueOf(it) },
         ),
     ) { mutableStateOf(initial?.kind ?: initialKind) }
-    var name by rememberSaveable { mutableStateOf(initial?.name ?: "") }
+    var name by rememberSaveable { mutableStateOf(initial?.name ?: initialName) }
     var basis by rememberSaveable(
         stateSaver = Saver<SpecialBasis, String>(
             save = { it.name },
@@ -1017,6 +1024,7 @@ private fun SpecialDayEditor(
             SpecialTopBar(
                 title = when {
                     initial != null -> "编辑${SpecialDays.kindLabel(kind)}"
+                    onCreateTypeChange != null -> "新建"
                     else -> "新建${SpecialDays.kindLabel(kind)}"
                 },
                 onBack = ::requestBack,
@@ -1035,45 +1043,58 @@ private fun SpecialDayEditor(
                     .padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                // 类型页签：选中项下划线（editcountdown_fragment 页签排法）。
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    for (option in SpecialKind.entries) {
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(16.dp))
-                                .clickable(role = Role.Button) { kind = option }
-                                .padding(top = 10.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Text(
-                                SpecialDays.kindLabel(option),
-                                fontSize = 16.sp,
-                                fontWeight = if (kind == option) {
-                                    FontWeight.Bold
-                                } else {
-                                    FontWeight.Medium
-                                },
-                                color = if (kind == option) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                            )
-                            Box(
+                if (onCreateTypeChange != null) {
+                    // 统一新建页五类切换，替代特殊日四类页签。
+                    CreateTypeSelector(createType ?: kind.name) { type ->
+                        if (type == "EVENT") {
+                            onCreateFieldsChange?.invoke(name, anchorDate)
+                            onCreateTypeChange(type)
+                        } else {
+                            kind = SpecialKind.valueOf(type)
+                            onCreateTypeChange(type)
+                        }
+                    }
+                } else {
+                    // 类型页签：选中项下划线（editcountdown_fragment 页签排法）。
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        for (option in SpecialKind.entries) {
+                            Column(
                                 modifier = Modifier
-                                    .padding(top = 8.dp)
-                                    .width(48.dp)
-                                    .height(3.dp)
-                                    .clip(RoundedCornerShape(percent = 50))
-                                    .background(
-                                        if (kind == option) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            Color.Transparent
-                                        },
-                                    ),
-                            )
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable(role = Role.Button) { kind = option }
+                                    .padding(top = 10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Text(
+                                    SpecialDays.kindLabel(option),
+                                    fontSize = 16.sp,
+                                    fontWeight = if (kind == option) {
+                                        FontWeight.Bold
+                                    } else {
+                                        FontWeight.Medium
+                                    },
+                                    color = if (kind == option) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .padding(top = 8.dp)
+                                        .width(48.dp)
+                                        .height(3.dp)
+                                        .clip(RoundedCornerShape(percent = 50))
+                                        .background(
+                                            if (kind == option) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                Color.Transparent
+                                            },
+                                        ),
+                                )
+                            }
                         }
                     }
                 }

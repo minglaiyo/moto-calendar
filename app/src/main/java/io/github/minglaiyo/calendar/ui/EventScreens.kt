@@ -796,6 +796,12 @@ fun EventEditorScreen(
     viewModel: EventViewModel,
     onBack: () -> Unit,
     onSaved: (Long, EventDraft) -> Unit,
+    // 统一新建页：非 null 时页内可选类型（日程/生日/纪念/倒计时/提醒），
+    // 切到特殊日类型由外层在同一新建流程内换表单，名称/日期先经
+    // onCreateFieldsChange 同步过去，不跳独立入口页。
+    createType: String? = null,
+    onCreateTypeChange: ((String) -> Unit)? = null,
+    onCreateFieldsChange: ((String, java.time.LocalDate) -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val initialDraft = state.editorDraft
@@ -862,7 +868,11 @@ fun EventEditorScreen(
             BackHandler(onBack = ::tryBack)
 
             ScreenTopBar(
-                title = if (draft.eventId == null) "新建事件" else "编辑事件",
+                title = when {
+                    draft.eventId != null -> "编辑事件"
+                    onCreateTypeChange != null -> "新建"
+                    else -> "新建事件"
+                },
                 onBack = ::tryBack,
                 backEnabled = !state.saving,
             ) {
@@ -890,6 +900,15 @@ fun EventEditorScreen(
                     .padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                if (draft.eventId == null && onCreateTypeChange != null) {
+                    CreateTypeSelector(createType ?: "EVENT") { type ->
+                        onCreateFieldsChange?.invoke(
+                            draft.title,
+                            draft.start.toLocalDate(),
+                        )
+                        onCreateTypeChange(type)
+                    }
+                }
                 if (draft.repeat.isRepeating && draft.eventId != null) {
                     Text(
                         "重复事件：修改将应用于整个系列",
@@ -994,7 +1013,7 @@ fun EventEditorScreen(
                             enabled = editable && !draft.recurrenceLocked,
                         ) { dialog = EditorDialog.TIME_ZONE }
                     }
-                    if (validationError != null && draft.calendarId != null) {
+                    if (validationError != null) {
                         Text(
                             validationError,
                             color = MaterialTheme.colorScheme.error,
@@ -1654,6 +1673,51 @@ fun EventEditorScreen(
                     ),
             )
         }
+        }
+    }
+}
+
+/**
+ * 统一新建页的类型切换：日程/生日/纪念/倒计时/提醒同一流程，
+ * 选哪类就按哪类表单与存储保存，不再从日历表内另开入口。
+ */
+@Composable
+internal fun CreateTypeSelector(selected: String, onSelect: (String) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        for ((key, label) in listOf(
+            "EVENT" to "日程",
+            "BIRTHDAY" to "生日",
+            "ANNIVERSARY" to "纪念",
+            "COUNTDOWN" to "倒计时",
+            "REMINDER" to "提醒",
+        )) {
+            val isSelected = selected == key
+            Text(
+                label,
+                fontSize = 14.sp,
+                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                color = if (isSelected) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(percent = 50))
+                    .background(
+                        if (isSelected) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                    )
+                    .clickable(role = Role.Button) { onSelect(key) }
+                    .padding(vertical = 10.dp),
+            )
         }
     }
 }

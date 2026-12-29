@@ -1,6 +1,8 @@
 package io.github.minglaiyo.calendar.ui
 
 import android.Manifest
+import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -90,13 +92,16 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.minglaiyo.calendar.data.CalendarEvent
 import io.github.minglaiyo.calendar.data.SettingsStore
+import io.github.minglaiyo.calendar.data.SpecialDayRepository
 import io.github.minglaiyo.calendar.domain.Almanac
 import io.github.minglaiyo.calendar.domain.CalendarDates
 import io.github.minglaiyo.calendar.domain.DateCalc
 import io.github.minglaiyo.calendar.domain.Holidays
 import io.github.minglaiyo.calendar.domain.SpecialDays
+import io.github.minglaiyo.calendar.domain.SpecialKind
 import io.github.minglaiyo.calendar.domain.SpecialOccurrence
 import io.github.minglaiyo.calendar.lunar.LunarCalendar
+import io.github.minglaiyo.calendar.reminder.SpecialDayReminder
 import io.github.minglaiyo.calendar.ui.theme.CalendarColors
 import io.github.minglaiyo.calendar.ui.theme.LocalIsDark
 import io.github.minglaiyo.calendar.widget.WidgetUpdater
@@ -164,6 +169,15 @@ fun HomeScreen(
     var specialsAutoNew by rememberSaveable { mutableStateOf(false) }
     var specialsInitialId by rememberSaveable { mutableStateOf<Long?>(null) }
     var specialsInitialKind by rememberSaveable { mutableStateOf<String?>(null) }
+    // 统一新建页当前类型：EVENT 日程，其余为 SpecialKind 名；名称/日期
+    // 在类型间切换时同步，不跳独立入口页。
+    var createType by rememberSaveable { mutableStateOf("EVENT") }
+    var createTitle by rememberSaveable { mutableStateOf("") }
+    var createEpoch by rememberSaveable { mutableStateOf<Long?>(null) }
+    val specialRepository = remember { SpecialDayRepository(context) }
+    val notificationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { }
     var almanacEpoch by rememberSaveable { mutableStateOf<Long?>(null) }
     fun openSpecials(
         date: LocalDate?,
@@ -186,9 +200,42 @@ fun HomeScreen(
     fun openEditorNew(date: LocalDate = state.selectedDate, hour: Int? = null) {
         detailEventId = -1L
         detailReturnTo = "home"
+        createType = "EVENT"
+        createTitle = ""
+        createEpoch = date.toEpochDay()
         editorSession++
         eventViewModel.prepareNewDraft(date, hour)
         screen = "editor"
+    }
+    // 统一新建页选生日/纪念/倒计时/提醒时的保存：与特殊日列表页同一
+    // 存储与闹钟排程，保存后直接回日历，不进列表页。
+    fun saveSpecialFromCreate(draft: io.github.minglaiyo.calendar.domain.SpecialDay) {
+        val stored = specialRepository.upsert(draft)
+        SpecialDayReminder.schedule(context, stored)
+        if (Build.VERSION.SDK_INT >= 33) {
+            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        val alarmManager = context.getSystemService(android.app.AlarmManager::class.java)
+        if (alarmManager != null && !alarmManager.canScheduleExactAlarms()) {
+            Toast.makeText(
+                context,
+                "精确闹钟未授权，提醒可能延迟；可在系统设置中为本应用开启",
+                Toast.LENGTH_LONG,
+            ).show()
+            runCatching {
+                context.startActivity(
+                    android.content.Intent(
+                        android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                        android.net.Uri.parse("package:" + context.packageName),
+                    ),
+                )
+            }
+        }
+        eventViewModel.clearEditorDraft()
+        viewModel.refreshSpecials()
+        WidgetUpdater.refreshAll(context)
+        screen = "home"
+        scope.launch { snackbarHostState.showSnackbar("已保存") }
     }
     fun openEditorExisting(eventId: Long) {
         editorSession++
@@ -229,13 +276,9 @@ fun HomeScreen(
     }
     // 须在 requestWrite 之后声明：局部函数不能前向引用。
     fun createAt(date: LocalDate, hour: Int? = null) {
-        if (state.writeGranted) {
-            openEditorNew(date, hour)
-        } else {
-            pendingCreateDate = date
-            pendingCreateHour = hour
-            requestWrite("new")
-        }
+        // 统一新建页直接打开：生日/纪念/倒计时/提醒不需要日历写权限，
+        // 选日程且无可写日历时编辑页内会提示。
+        openEditorNew(date, hour)
     }
     fun openEvent(event: CalendarEvent, returnTo: String) {
         detailEventId = event.eventId
@@ -260,12 +303,6 @@ fun HomeScreen(
     }
     val stableDayLongPress = remember {
         { date: LocalDate -> dayLongPressLatest.value(date) }
-    }
-    val openSpecialsLatest = rememberUpdatedState { date: LocalDate?, autoNew: Boolean ->
-        openSpecials(date, autoNew)
-    }
-    val stableOpenSpecials = remember {
-        { date: LocalDate?, autoNew: Boolean -> openSpecialsLatest.value(date, autoNew) }
     }
     val openSpecialByIdLatest = rememberUpdatedState { id: Long? ->
         openSpecials(null, autoNew = false, initialId = id)
@@ -365,9 +402,44 @@ fun HomeScreen(
                     }
                 }
             }
+            if (detailEventId < 0 && createType != "EVENT") {
+                // 同一新建流程内换成特殊日表单：顶部五类切换仍在，
+                // 保存走特殊日存储后回日历，不跳生日列表页。
+                SpecialDayEditor(
+                    initial = null,
+                    initialKind = SpecialKind.valueOf(createType),
+                    initialDate = createEpoch?.let { LocalDate.ofEpochDay(it) }
+                        ?: state.selectedDate,
+                    initialName = createTitle,
+                    createType = createType,
+                    onCreateTypeChange = { createType = it },
+                    onCreateFieldsChange = { title, date ->
+                        createTitle = title
+                        createEpoch = date.toEpochDay()
+                        eventViewModel.syncCreateFields(title, date)
+                    },
+                    onBack = {
+                        eventViewModel.clearEditorDraft()
+                        screen = "home"
+                    },
+                    onSave = { draft -> saveSpecialFromCreate(draft) },
+                    onDelete = { },
+                )
+                return
+            }
             EventEditorScreen(
                 sessionKey = editorSession,
                 viewModel = eventViewModel,
+                createType = if (detailEventId < 0) createType else null,
+                onCreateTypeChange = if (detailEventId < 0) {
+                    { type: String -> createType = type }
+                } else {
+                    null
+                },
+                onCreateFieldsChange = { title, date ->
+                    createTitle = title
+                    createEpoch = date.toEpochDay()
+                },
                 onBack = {
                     eventViewModel.clearEditorDraft()
                     screen = if (detailEventId > 0) "detail" else "home"
@@ -543,44 +615,15 @@ fun HomeScreen(
             }
         },
         floatingActionButton = {
-            var createMenuOpen by remember { mutableStateOf(false) }
-            Box {
+            // 「+」直接进统一新建页，类型在页内选，不先弹菜单分流。
             FloatingActionButton(
-                onClick = { createMenuOpen = true },
+                onClick = { openEditorNew() },
                 containerColor = CalendarColors.fab,
                 contentColor = CalendarColors.onFab,
                 shape = RoundedCornerShape(22.dp),
                 modifier = Modifier.size(72.dp),
             ) {
                 Icon(Icons.Filled.Add, contentDescription = "新建")
-            }
-            DropdownMenu(
-                expanded = createMenuOpen,
-                onDismissRequest = { createMenuOpen = false },
-                shape = RoundedCornerShape(16.dp),
-            ) {
-                DropdownMenuItem(
-                    text = { Text("日程") },
-                    onClick = {
-                        createMenuOpen = false
-                        if (state.writeGranted) openEditorNew() else requestWrite("new")
-                    },
-                )
-                for ((label, kind) in listOf(
-                    "生日" to "BIRTHDAY",
-                    "纪念日" to "ANNIVERSARY",
-                    "倒计时" to "COUNTDOWN",
-                    "一次性提醒" to "REMINDER",
-                )) {
-                    DropdownMenuItem(
-                        text = { Text(label) },
-                        onClick = {
-                            createMenuOpen = false
-                            openSpecials(state.selectedDate, autoNew = true, kind = kind)
-                        },
-                    )
-                }
-            }
             }
         },
     ) { padding ->
@@ -606,7 +649,6 @@ fun HomeScreen(
                     today = state.today,
                     showAlmanac = settings.showAlmanac,
                     onAlmanacClick = stableOpenAlmanac,
-                    onSpecialsClick = stableOpenSpecialById,
                     modifier = Modifier.padding(horizontal = 20.dp),
                 )
                 WeekView(
@@ -787,13 +829,9 @@ fun HomeScreen(
                 " · " + LunarCalendar.fullLabel(dayActionDate),
             onDismiss = { dayActionEpoch = null },
         ) {
-            DayActionRow("新建事件") {
+            DayActionRow("新建", "日程 / 生日 / 纪念 / 倒计时 / 提醒，日期已定为这一天") {
                 dayActionEpoch = null
                 createAt(dayActionDate)
-            }
-            DayActionRow("添加生日 · 纪念 · 倒计时", "日期已定为这一天") {
-                dayActionEpoch = null
-                openSpecials(dayActionDate, autoNew = true)
             }
             DayActionRow("生日 · 纪念 · 倒计时", "查看全部") {
                 dayActionEpoch = null
@@ -842,7 +880,7 @@ private fun TopBar(
     onSetViewMode: (CalendarViewMode) -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    // 原版首页：右上只有 ⋮，大标题在其下方左对齐，无底栏、无常驻搜索图标。
+    // 顶栏只保留原有部分：大标题 + 回今天胶囊 + ⋮，无后加的常驻切换行。
     Column(modifier = Modifier.fillMaxWidth()) {
     Row(
         modifier = Modifier
@@ -889,14 +927,14 @@ private fun TopBar(
             Spacer(Modifier.width(8.dp))
             Text(
                 text = "回今天",
-                fontSize = 14.sp,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier
                     .clip(RoundedCornerShape(percent = 50))
-                    .background(MaterialTheme.colorScheme.primaryContainer)
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
                     .clickable(role = Role.Button, onClick = onToday)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
             )
         }
         Box {
@@ -917,6 +955,33 @@ private fun TopBar(
                         },
                     )
                 }
+                if (viewMode != CalendarViewMode.MONTH) {
+                    DropdownMenuItem(
+                        text = { Text("月视图") },
+                        onClick = {
+                            menuOpen = false
+                            onSetViewMode(CalendarViewMode.MONTH)
+                        },
+                    )
+                }
+                if (viewMode != CalendarViewMode.YEAR) {
+                    DropdownMenuItem(
+                        text = { Text("年视图") },
+                        onClick = {
+                            menuOpen = false
+                            onSetViewMode(CalendarViewMode.YEAR)
+                        },
+                    )
+                }
+                if (viewMode != CalendarViewMode.AGENDA) {
+                    DropdownMenuItem(
+                        text = { Text("议程视图") },
+                        onClick = {
+                            menuOpen = false
+                            onSetViewMode(CalendarViewMode.AGENDA)
+                        },
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text("搜索") },
                     onClick = { menuOpen = false; onNavigate("search") },
@@ -933,40 +998,6 @@ private fun TopBar(
                     },
                 )
             }
-        }
-    }
-    // 视图切换常驻顶栏：月 / 年 / 议程，高亮当前项，任何视图都能直接回月视图。
-    Row(
-        modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        for ((label, mode) in listOf(
-            "月" to CalendarViewMode.MONTH,
-            "年" to CalendarViewMode.YEAR,
-            "议程" to CalendarViewMode.AGENDA,
-        )) {
-            val selected = viewMode == mode
-            Text(
-                label,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                color = if (selected) {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                modifier = Modifier
-                    .clip(RoundedCornerShape(percent = 50))
-                    .background(
-                        if (selected) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant
-                        },
-                    )
-                    .clickable(role = Role.Button) { onSetViewMode(mode) }
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-            )
         }
     }
     }
@@ -1282,8 +1313,8 @@ private fun DayCell(
 }
 
 /**
- * 首页选中日摘要条：点摘要行或「黄历 ›」进黄历·节日，
- * 下方一行直达生日·纪念·倒计时。日期推算在顶栏菜单。
+ * 首页选中日摘要条：点摘要行或「黄历 ›」进黄历·节日。
+ * 生日·纪念·倒计时并入首页「+」新建菜单，日期推算在顶栏菜单。
  * 长按日期格另有该日操作底页。
  */
 @Composable
@@ -1292,7 +1323,6 @@ private fun SelectedDaySummary(
     today: LocalDate,
     showAlmanac: Boolean,
     onAlmanacClick: (LocalDate) -> Unit,
-    onSpecialsClick: (Long?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val days = remember(selectedDate, today) { ChronoUnit.DAYS.between(today, selectedDate) }
@@ -1350,14 +1380,10 @@ private fun SelectedDaySummary(
                 )
             }
         }
-        Row(
-            modifier = Modifier.padding(top = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (showAlmanac) {
+        if (showAlmanac) {
+            Row(modifier = Modifier.padding(top = 8.dp)) {
                 DayEntryChip("黄历 ›") { onAlmanacClick(selectedDate) }
             }
-            DayEntryChip("生日 · 纪念 · 倒计时") { onSpecialsClick(null) }
         }
     }
 }
@@ -1446,7 +1472,6 @@ private fun Agenda(
                     today = summaryToday,
                     showAlmanac = showAlmanac,
                     onAlmanacClick = onAlmanacClick,
-                    onSpecialsClick = onSpecialsClick,
                 )
             }
         }

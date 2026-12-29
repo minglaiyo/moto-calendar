@@ -562,7 +562,7 @@ private fun OptionRow(label: String, value: String, onClick: () -> Unit) {
     }
 }
 
-/** ics 导入上限：选择器含 */*，大文件整读进内存会 OOM，流式读超限即停。 */
+/** ics 导入上限：选择器接受任意类型，大文件整读进内存会 OOM，流式读超限即停。 */
 private const val MAX_ICS_BYTES = 10 * 1024 * 1024
 
 private class IcsTooLargeException : Exception()

@@ -759,6 +759,8 @@ fun HomeScreen(
                                 showLunar = settings.showLunar,
                                 showFestival = settings.showFestival,
                                 onSelect = stableSelectDate,
+                                showAlmanac = settings.showAlmanac,
+                                onAlmanacClick = stableOpenAlmanac,
                                 onLongPress = stableDayLongPress,
                             )
                         }
@@ -781,6 +783,8 @@ fun HomeScreen(
                             showLunar = settings.showLunar,
                             showFestival = settings.showFestival,
                             onSelect = stableSelectDate,
+                            showAlmanac = settings.showAlmanac,
+                            onAlmanacClick = stableOpenAlmanac,
                             showWeekNumber = settings.showWeekNumber,
                             onShiftWeek = stableShiftWeek,
                             onLongPress = stableDayLongPress,
@@ -1047,6 +1051,8 @@ private fun MonthGrid(
     showLunar: Boolean,
     showFestival: Boolean,
     onSelect: (LocalDate) -> Unit,
+    showAlmanac: Boolean,
+    onAlmanacClick: (LocalDate) -> Unit,
     onLongPress: (LocalDate) -> Unit,
 ) {
     // 参数收窄：非选中月的 selectedDay 恒为 -1，点选日期时相邻月页整页跳过重组。
@@ -1091,6 +1097,8 @@ private fun MonthGrid(
                         showLunar = showLunar,
                         showFestival = showFestival,
                         onSelect = onSelect,
+                        showAlmanac = showAlmanac,
+                        onAlmanacClick = onAlmanacClick,
                         onLongPress = onLongPress,
                         modifier = Modifier.weight(1f),
                     )
@@ -1110,6 +1118,8 @@ private fun WeekStrip(
     showLunar: Boolean,
     showFestival: Boolean,
     onSelect: (LocalDate) -> Unit,
+    showAlmanac: Boolean,
+    onAlmanacClick: (LocalDate) -> Unit,
     showWeekNumber: Boolean,
     onShiftWeek: (Long) -> Unit,
     onLongPress: (LocalDate) -> Unit,
@@ -1147,6 +1157,8 @@ private fun WeekStrip(
                 showLunar = showLunar,
                 showFestival = showFestival,
                 onSelect = onSelect,
+                showAlmanac = showAlmanac,
+                onAlmanacClick = onAlmanacClick,
                 onLongPress = onLongPress,
                 modifier = Modifier.weight(1f),
             )
@@ -1166,6 +1178,8 @@ private fun DayCell(
     showLunar: Boolean,
     showFestival: Boolean,
     onSelect: (LocalDate) -> Unit,
+    showAlmanac: Boolean,
+    onAlmanacClick: (LocalDate) -> Unit,
     onLongPress: (LocalDate) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1225,11 +1239,13 @@ private fun DayCell(
                     Modifier
                 },
             )
-            // 点日期只做选中（今天默认选中，再点不跳黄历）；黄历从摘要行进。
+            // 单击日期格选中；再点已选中格进黄历（黄历关时仍只是选中）。
             // 长按出该日操作底页：新建事件/生日纪念在表内，推算在顶栏菜单。
             .combinedClickable(
                 role = Role.Button,
-                onClick = { onSelect(date) },
+                onClick = {
+                    if (isSelected && showAlmanac) onAlmanacClick(date) else onSelect(date)
+                },
                 onLongClick = { onLongPress(date) },
             ),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1312,8 +1328,8 @@ private fun DayCell(
 }
 
 /**
- * 首页选中日摘要条：点摘要行或「黄历 ›」进黄历·节日。
- * 生日·纪念·倒计时并入首页「+」新建菜单，日期推算在顶栏菜单。
+ * 首页选中日摘要条：点摘要行进黄历·节日（再点已选中日期格也可进）。
+ * 生日·纪念·倒计时并入统一新建页，日期推算在顶栏菜单。
  * 长按日期格另有该日操作底页。
  */
 @Composable
@@ -1379,27 +1395,7 @@ private fun SelectedDaySummary(
                 )
             }
         }
-        if (showAlmanac) {
-            Row(modifier = Modifier.padding(top = 8.dp)) {
-                DayEntryChip("黄历 ›") { onAlmanacClick(selectedDate) }
-            }
-        }
     }
-}
-
-@Composable
-private fun DayEntryChip(label: String, onClick: () -> Unit) {
-    Text(
-        label,
-        fontSize = 13.sp,
-        fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier
-            .clip(RoundedCornerShape(percent = 50))
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-    )
 }
 
 private data class AgendaDay(

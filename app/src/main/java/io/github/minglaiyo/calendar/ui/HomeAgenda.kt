@@ -1,7 +1,6 @@
 package io.github.minglaiyo.calendar.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,7 +24,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -44,16 +42,14 @@ import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 
 /**
- * 首页选中日摘要条：点摘要行进黄历·节日（再点已选中日期格也可进）。
- * 生日·纪念·倒计时并入统一新建页，日期推算在顶栏菜单。
- * 长按日期格另有该日操作底页。
+ * 首页选中日摘要条：只显示日期与农历，不可点。
+ * 黄历只留再点已选中日期格一个入口；生日·纪念·倒计时并入统一新建页，
+ * 日期推算在顶栏菜单，长按日期格另有该日操作底页。
  */
 @Composable
 private fun SelectedDaySummary(
     selectedDate: LocalDate,
     today: LocalDate,
-    showAlmanac: Boolean,
-    onAlmanacClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val days = remember(selectedDate, today) { ChronoUnit.DAYS.between(today, selectedDate) }
@@ -64,14 +60,6 @@ private fun SelectedDaySummary(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(12.dp))
-                    .then(
-                        if (showAlmanac) {
-                            Modifier.clickable(role = Role.Button, onClick = onAlmanacClick)
-                        } else {
-                            Modifier
-                        },
-                    )
                     .padding(vertical = 2.dp),
             ) {
                 Text(
@@ -138,8 +126,6 @@ internal fun Agenda(
     listState: LazyListState = rememberLazyListState(),
     summaryDate: LocalDate? = null,
     summaryToday: LocalDate = LocalDate.now(),
-    showAlmanac: Boolean = true,
-    onAlmanacClick: () -> Unit = {},
     onSpecialsClick: (Long?) -> Unit = {},
     rangeDays: Long = 0L,
     modifier: Modifier = Modifier,
@@ -181,8 +167,6 @@ internal fun Agenda(
                 SelectedDaySummary(
                     selectedDate = summaryDate,
                     today = summaryToday,
-                    showAlmanac = showAlmanac,
-                    onAlmanacClick = onAlmanacClick,
                 )
             }
         }
@@ -234,7 +218,7 @@ internal fun Agenda(
             }
             if (day.mark != null || day.festivals.isNotEmpty()) {
                 item(key = "festival-${day.date}") {
-                    FestivalAgendaCard(day, onClick = onAlmanacClick)
+                    FestivalAgendaCard(day)
                 }
             }
             items(
@@ -254,9 +238,9 @@ internal fun Agenda(
 }
 
 @Composable
-private fun FestivalAgendaCard(day: AgendaDay, onClick: () -> Unit) {
+private fun FestivalAgendaCard(day: AgendaDay) {
+    // 节日卡只展示，不可点：黄历只留再点已选中日期格一个入口。
     Card(
-        onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(28.dp),
         colors = CardDefaults.cardColors(

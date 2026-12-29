@@ -24,7 +24,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -33,7 +32,6 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -67,7 +65,6 @@ import io.github.minglaiyo.calendar.domain.SpecialKind
 import io.github.minglaiyo.calendar.domain.SpecialOccurrence
 import io.github.minglaiyo.calendar.lunar.LunarCalendar
 import io.github.minglaiyo.calendar.reminder.SpecialDayReminder
-import io.github.minglaiyo.calendar.ui.theme.CalendarColors
 import io.github.minglaiyo.calendar.widget.WidgetUpdater
 import java.time.LocalDate
 import kotlinx.coroutines.Dispatchers
@@ -118,7 +115,6 @@ fun SpecialDaysScreen(
                 ?: SpecialKind.BIRTHDAY,
         )
     }
-    var showNewKindSheet by remember { mutableStateOf(false) }
 
     // 保存/删除/导入后除了通知首页刷新标记，也刷新桌面倒数小部件。
     fun notifyChanged() {
@@ -265,16 +261,6 @@ fun SpecialDaysScreen(
     Scaffold(
         modifier = predictiveBackModifier(onBack = onBack),
         containerColor = MaterialTheme.colorScheme.background,
-        floatingActionButton = {
-            FloatingActionButton(
-                onClick = { showNewKindSheet = true },
-                containerColor = CalendarColors.fab,
-                contentColor = CalendarColors.onFab,
-                shape = RoundedCornerShape(20.dp),
-            ) {
-                Icon(Icons.Filled.Add, contentDescription = "新建生日纪念")
-            }
-        },
     ) { padding ->
         Column(
             modifier = Modifier
@@ -429,29 +415,6 @@ fun SpecialDaysScreen(
                             }
                         }
                     }
-                }
-            }
-        }
-    }
-
-    if (showNewKindSheet) {
-        // 原版新建先选类型，再进对应编辑页（四类各一页）。
-        CalendarBottomSheet(title = "新建", onDismiss = { showNewKindSheet = false }) {
-            for (kind in SpecialKind.entries) {
-                SheetOptionRow(
-                    icon = kindIcon(kind),
-                    label = SpecialDays.kindLabel(kind),
-                    detail = when (kind) {
-                        SpecialKind.BIRTHDAY -> "公历 / 农历 / 双提醒，显示年龄"
-                        SpecialKind.ANNIVERSARY -> "每年重复，显示周年数"
-                        SpecialKind.COUNTDOWN -> "到目标日还剩几天"
-                        SpecialKind.REMINDER -> "一次性，目标日到时刻通知你"
-                    },
-                ) {
-                    showNewKindSheet = false
-                    newKind = kind
-                    editorSession++
-                    editingId = 0L
                 }
             }
         }

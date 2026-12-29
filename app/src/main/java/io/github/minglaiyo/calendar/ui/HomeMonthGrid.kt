@@ -60,10 +60,8 @@ internal fun TopBar(
     selectedDate: LocalDate,
     visibleMonth: YearMonth,
     today: LocalDate,
-    collapsed: Boolean,
     viewMode: CalendarViewMode,
     onToday: () -> Unit,
-    onToggleCollapsed: () -> Unit,
     onNavigate: (String) -> Unit,
     onSetViewMode: (CalendarViewMode) -> Unit,
 ) {
@@ -76,7 +74,7 @@ internal fun TopBar(
             .padding(start = 18.dp, end = 4.dp, top = 12.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // 原版标题可点：月视图点标题进年视图，年视图点标题回月视图。
+        // 标题只显示年月，不可点：年/月/议程切换只走 ⋮ 菜单一个入口。
         // 标题与「回今天」/「⋮」同一行，省掉原版单独一行的顶栏空间。
         Text(
             text = if (viewMode == CalendarViewMode.YEAR) {
@@ -97,16 +95,6 @@ internal fun TopBar(
             ),
             modifier = Modifier
                 .weight(1f)
-                .clip(RoundedCornerShape(16.dp))
-                .clickable(role = Role.Button) {
-                    onSetViewMode(
-                        if (viewMode == CalendarViewMode.YEAR) {
-                            CalendarViewMode.MONTH
-                        } else {
-                            CalendarViewMode.YEAR
-                        },
-                    )
-                }
                 .padding(vertical = 6.dp, horizontal = 4.dp),
         )
         // 回今天是顶栏常驻按钮，只有一个「今」字 MD3 tonal 圆形 logo，
@@ -124,15 +112,6 @@ internal fun TopBar(
                 onDismissRequest = { menuOpen = false },
                 shape = RoundedCornerShape(16.dp),
             ) {
-                if (viewMode == CalendarViewMode.MONTH) {
-                    DropdownMenuItem(
-                        text = { Text(if (collapsed) "展开月视图" else "折叠为周条") },
-                        onClick = {
-                            menuOpen = false
-                            onToggleCollapsed()
-                        },
-                    )
-                }
                 if (viewMode != CalendarViewMode.MONTH) {
                     DropdownMenuItem(
                         text = { Text("月视图") },

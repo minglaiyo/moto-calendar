@@ -282,18 +282,6 @@ fun HomeScreen(
     val stableOpenAlmanac = remember { { navigateLatest.value("almanac") } }
     val stableSelectDate = remember(viewModel) { { date: LocalDate -> viewModel.selectDate(date) } }
     val stableGoToday = remember(viewModel) { { viewModel.goToday() } }
-    val stableToggleCollapsed: () -> Unit = remember {
-        {
-            val target = if (collapseProgress > 0.5f) 0f else 1f
-            scope.launch {
-                animate(
-                    initialValue = collapseProgress,
-                    targetValue = target,
-                    animationSpec = tween(240),
-                ) { value, _ -> collapseProgress = value }
-            }
-        }
-    }
     val stableSetViewMode = remember(viewModel) {
         { mode: CalendarViewMode -> viewModel.setViewMode(mode) }
     }
@@ -591,10 +579,8 @@ fun HomeScreen(
                 selectedDate = state.selectedDate,
                 visibleMonth = state.visibleMonth,
                 today = state.today,
-                collapsed = collapseProgress > 0.5f,
                 viewMode = state.viewMode,
                 onToday = stableGoToday,
-                onToggleCollapsed = stableToggleCollapsed,
                 onNavigate = stableNavigate,
                 onSetViewMode = stableSetViewMode,
             )
@@ -609,8 +595,6 @@ fun HomeScreen(
                     onEventClick = stableOpenEventHome,
                     summaryDate = state.selectedDate,
                     summaryToday = state.today,
-                    showAlmanac = settings.showAlmanac,
-                    onAlmanacClick = stableOpenAlmanac,
                     onSpecialsClick = stableOpenSpecialById,
                     rangeDays = 60,
                     modifier = Modifier.weight(1f),
@@ -715,8 +699,6 @@ fun HomeScreen(
                 listState = agendaListState,
                 summaryDate = state.selectedDate,
                 summaryToday = state.today,
-                showAlmanac = settings.showAlmanac,
-                onAlmanacClick = stableOpenAlmanac,
                 onSpecialsClick = stableOpenSpecialById,
                 modifier = Modifier
                     .weight(1f)

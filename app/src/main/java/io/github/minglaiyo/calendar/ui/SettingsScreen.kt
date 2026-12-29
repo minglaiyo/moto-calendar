@@ -812,17 +812,6 @@ fun SettingsScreen(
                             fontSize = 14.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Button(
-                            onClick = {
-                                if (!CalendarPermission
-                                        .openSettingsIfPermanentlyDenied(context)
-                                ) {
-                                    CalendarPermission.markRequested(context)
-                                    permissionLauncher.launch(CalendarPermission.PERMISSIONS)
-                                }
-                            },
-                            shape = RoundedCornerShape(percent = 50),
-                        ) { Text("授权日历") }
                     } else {
                         OptionRow(
                             label = "导入到",

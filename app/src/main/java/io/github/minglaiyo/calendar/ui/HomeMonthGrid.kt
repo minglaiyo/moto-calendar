@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -108,8 +109,8 @@ internal fun TopBar(
                 }
                 .padding(vertical = 6.dp, horizontal = 4.dp),
         )
-        // 原版回今天是顶栏常驻按钮（allinone_menu_backtoday），只有一个「今」字
-        // 圆形 logo，不藏菜单；已在今天则不显示。
+        // 回今天是顶栏常驻按钮，只有一个「今」字 MD3 tonal 圆形 logo，
+        // 不藏菜单；已在今天则不显示。
         if (selectedDate != today || visibleMonth != YearMonth.from(today)) {
             Spacer(Modifier.width(8.dp))
             TodayLogoButton(onClick = onToday)
@@ -501,24 +502,21 @@ internal fun DayCell(
     }
 }
 
-/** 原版回今天 logo：圆形底 + 单个「今」字，无文字胶囊。 */
+/**
+ * 回今天：「今」字 logo 按 MD3 原生设计——FilledTonalIconButton 标准圆形
+ * tonal 样式（primaryContainer/onPrimaryContainer 动态取色、40dp 标准尺寸），
+ * 不仿原版样式。无障碍描述「回今天」。
+ */
 @Composable
 internal fun TodayLogoButton(onClick: () -> Unit) {
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .size(40.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
-            .semantics { contentDescription = "回今天" }
-            .clickable(role = Role.Button, onClick = onClick),
+    FilledTonalIconButton(
+        onClick = onClick,
+        modifier = Modifier.semantics { contentDescription = "回今天" },
     ) {
         Text(
             text = "今",
-            fontSize = 17.sp,
+            fontSize = 16.sp,
             fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
         )
     }
 }

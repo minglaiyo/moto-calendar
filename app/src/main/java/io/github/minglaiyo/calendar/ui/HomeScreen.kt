@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
@@ -666,13 +667,18 @@ private fun TopBar(
                 "${visibleMonth.year}年${visibleMonth.monthValue}月"
             },
             fontSize = 32.sp,
-            lineHeight = 36.sp,
             fontWeight = FontWeight.ExtraBold,
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            softWrap = false,
+            // 标题占满剩余宽度，字号随可用宽度自适应（20–32sp）：窄屏/大字体下完整显示年月，不截成 202…。
+            autoSize = TextAutoSize.StepBased(
+                minFontSize = 20.sp,
+                maxFontSize = 32.sp,
+                stepSize = 2.sp,
+            ),
             modifier = Modifier
-                .weight(1f, fill = false)
+                .weight(1f)
                 .clip(RoundedCornerShape(16.dp))
                 .clickable(role = Role.Button) {
                     onSetViewMode(
@@ -685,10 +691,10 @@ private fun TopBar(
                 }
                 .padding(vertical = 6.dp, horizontal = 4.dp),
         )
-        Spacer(Modifier.weight(1f))
         // 原版回今天是顶栏常驻按钮（allinone_menu_backtoday），不藏菜单；
         // 已在今天则不显示。
         if (selectedDate != today || visibleMonth != YearMonth.from(today)) {
+            Spacer(Modifier.width(8.dp))
             Text(
                 text = "回今天",
                 fontSize = 14.sp,

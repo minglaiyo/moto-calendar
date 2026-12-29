@@ -1,6 +1,5 @@
 package io.github.minglaiyo.calendar.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -82,13 +81,15 @@ fun AlmanacScreen(
     onBack: () -> Unit,
     onPickDate: (LocalDate) -> Unit,
 ) {
-    BackHandler { onBack() }
     var tab by rememberSaveable { mutableStateOf("almanac") }
     var dateEpoch by rememberSaveable { mutableStateOf(initialDate.toEpochDay()) }
     val date = LocalDate.ofEpochDay(dateEpoch)
     val today = LocalDate.now()
 
-    Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
+    Scaffold(
+        modifier = predictiveBackModifier(onBack = onBack),
+        containerColor = MaterialTheme.colorScheme.background,
+    ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()

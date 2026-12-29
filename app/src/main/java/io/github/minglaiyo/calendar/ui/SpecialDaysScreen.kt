@@ -6,7 +6,6 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.ContactsContract
 import android.widget.Toast
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -276,7 +275,6 @@ fun SpecialDaysScreen(
         return
     }
 
-    BackHandler(onBack = onBack)
     val today = LocalDate.now()
     // decorate-sort：nextOccurrence（农历走 ICU 换算）每条只预计算一次，
     // 排序比较器与卡片/头部组合都复用结果，不再每次比较、每卡重算。
@@ -295,6 +293,7 @@ fun SpecialDaysScreen(
     var collapsedKinds by remember { mutableStateOf<Set<SpecialKind>>(emptySet()) }
 
     Scaffold(
+        modifier = predictiveBackModifier(onBack = onBack),
         containerColor = MaterialTheme.colorScheme.background,
         floatingActionButton = {
             FloatingActionButton(
@@ -1013,9 +1012,11 @@ internal fun SpecialDayEditor(
     fun requestBack() {
         if (dirty) showDiscardConfirm = true else onBack()
     }
-    BackHandler { requestBack() }
 
-    Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
+    Scaffold(
+        modifier = predictiveBackModifier(onBack = ::requestBack),
+        containerColor = MaterialTheme.colorScheme.background,
+    ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()

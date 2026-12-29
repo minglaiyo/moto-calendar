@@ -3,7 +3,6 @@ package io.github.minglaiyo.calendar.ui
 import android.Manifest
 import android.os.Build
 import android.widget.Toast
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animate
@@ -514,10 +513,6 @@ fun HomeScreen(
         }
     }
 
-    // 非月视图按系统返回先回月视图，不直接退出 App。
-    BackHandler(enabled = state.viewMode != CalendarViewMode.MONTH) {
-        viewModel.setViewMode(CalendarViewMode.MONTH)
-    }
 
     val baseMonth = viewModel.baseMonth
     // 初始页直接落在可见月：离开首页（详情/设置等分支）pagerState 被销毁，
@@ -608,6 +603,10 @@ fun HomeScreen(
     }
 
     Scaffold(
+        // 非月视图预返回先回月视图，不直接退出 App；月视图不拦截，系统处理退出。
+        modifier = predictiveBackModifier(
+            enabled = state.viewMode != CalendarViewMode.MONTH,
+        ) { viewModel.setViewMode(CalendarViewMode.MONTH) },
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = {
             SnackbarHost(snackbarHostState) { data ->

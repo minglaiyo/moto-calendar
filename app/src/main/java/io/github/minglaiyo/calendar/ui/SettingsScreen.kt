@@ -3,7 +3,6 @@ package io.github.minglaiyo.calendar.ui
 import android.Manifest
 import android.content.pm.PackageManager
 import android.widget.Toast
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -130,7 +129,6 @@ fun SettingsScreen(
     var choiceDialog by remember { mutableStateOf<String?>(null) }
     var widgetRefreshJob by remember { mutableStateOf<Job?>(null) }
 
-    BackHandler { if (!busy) onBack() }
 
     fun reloadCalendars() {
         scope.launch {
@@ -559,7 +557,10 @@ fun SettingsScreen(
         }
     }
 
-    Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
+    Scaffold(
+        modifier = predictiveBackModifier { if (!busy) onBack() },
+        containerColor = MaterialTheme.colorScheme.background,
+    ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()

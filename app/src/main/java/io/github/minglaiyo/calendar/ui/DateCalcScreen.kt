@@ -1,6 +1,5 @@
 package io.github.minglaiyo.calendar.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -75,7 +74,6 @@ fun DateCalcScreen(
     onBack: () -> Unit,
     onPickDate: (LocalDate) -> Unit,
 ) {
-    BackHandler { onBack() }
     val today = LocalDate.now()
     // 日期间隔的起止日
     var startEpoch by rememberSaveable { mutableStateOf(initialDate.toEpochDay()) }
@@ -101,7 +99,10 @@ fun DateCalcScreen(
             ?.takeIf { it.year in 1..9999 }
     }
 
-    Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
+    Scaffold(
+        modifier = predictiveBackModifier(onBack = onBack),
+        containerColor = MaterialTheme.colorScheme.background,
+    ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()

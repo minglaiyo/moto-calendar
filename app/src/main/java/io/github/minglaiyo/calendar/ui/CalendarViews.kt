@@ -4,7 +4,6 @@ import android.app.Activity
 import android.content.Intent
 import android.speech.RecognizerIntent
 import android.widget.Toast
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -1174,7 +1173,6 @@ fun SearchScreen(
     onRequestPermission: () -> Unit,
     onEventClick: (CalendarEvent) -> Unit,
 ) {
-    BackHandler(onBack = onBack)
     var query by rememberSaveable { mutableStateOf(state.searchQuery) }
     val context = androidx.compose.ui.platform.LocalContext.current
     // 语音搜索（原版搜索页语音入口）：走系统识别器，无识别服务时提示不崩。
@@ -1197,7 +1195,10 @@ fun SearchScreen(
         delay(300L)
         onSearch(query)
     }
-    Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
+    Scaffold(
+        modifier = predictiveBackModifier(onBack = onBack),
+        containerColor = MaterialTheme.colorScheme.background,
+    ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()

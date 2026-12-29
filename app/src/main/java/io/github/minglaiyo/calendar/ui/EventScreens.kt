@@ -2,7 +2,6 @@ package io.github.minglaiyo.calendar.ui
 
 import android.content.Intent
 import android.provider.CalendarContract
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -403,10 +402,9 @@ fun EventDetailScreen(
     val detail = state.detail?.takeIf { it.eventId == eventId }
 
     LaunchedEffect(eventId) { viewModel.loadDetail(eventId) }
-    // 保存/删除中锁返回：始终拦截，saving 时吞掉（enabled=false 是撤拦截、会退应用）。
-    BackHandler { if (!state.saving) onBack() }
-
     Scaffold(
+        // 保存/删除中锁返回：始终拦截，saving 时吞掉（enabled=false 是撤拦截、会退应用）。
+        modifier = predictiveBackModifier { if (!state.saving) onBack() },
         containerColor = MaterialTheme.colorScheme.background,
         // 原版 event_info：操作在底部等宽栏（编辑/分享/删除），顶栏不放操作。
         // 只读日历只留分享（原版第三格按条件隐藏同理，这里反过来隐藏编辑/删除）。
@@ -814,10 +812,12 @@ fun EventEditorScreen(
         ) {
         Column(modifier = Modifier.fillMaxSize()) {
             if (initialDraft == null) {
-                // 加载/报错分支也要拦系统返回回上一页，否则直接退应用。
-                BackHandler(onBack = onBack)
                 ScreenTopBar(title = "编辑事件", onBack = onBack)
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                // 加载/报错分支也要拦系统返回回上一页，否则直接退应用。
+                Box(
+                    Modifier.fillMaxSize().then(predictiveBackModifier(onBack = onBack)),
+                    contentAlignment = Alignment.Center,
+                ) {
                     if (state.loading) {
                         CircularProgressIndicator()
                     } else {
@@ -864,9 +864,10 @@ fun EventEditorScreen(
                     }
                 }
             }
-            // 始终拦截：saving 时 tryBack 吞掉返回；enabled=false 会撤拦截退应用。
-            BackHandler(onBack = ::tryBack)
-
+            // 预返回容器包住顶栏与表单：始终拦截，saving 时 tryBack 吞掉，
+            // 有未保存修改时滑完弹放弃确认（enabled=false 会撤拦截退应用）。
+            Box(modifier = predictiveBackModifier(onBack = ::tryBack).weight(1f)) {
+            Column(modifier = Modifier.fillMaxSize()) {
             ScreenTopBar(
                 title = when {
                     draft.eventId != null -> "编辑事件"
@@ -1658,8 +1659,10 @@ fun EventEditorScreen(
                     },
                 )
             }
+            }
+            }
         }
-        // 保存中盖一层拦截触摸；键盘靠 editable 禁用控件、返回靠 BackHandler 吞掉。
+        // 保存中盖一层拦截触摸；键盘靠 editable 禁用控件、返回靠预返回容器吞掉。
         if (state.saving) {
             Box(
                 modifier = Modifier

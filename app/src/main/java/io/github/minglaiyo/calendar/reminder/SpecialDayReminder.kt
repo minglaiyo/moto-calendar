@@ -24,14 +24,31 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 
 /**
- * 生日/纪念日/倒计时提醒：AlarmManager 逐条排下一次触发，
+ * 生日/纪念日/倒计时/独立提醒的提醒：AlarmManager 逐条排下一次触发，
  * 触发后发通知并续排下一次；开机与应用启动时全量重排。
+ * 通知带「稍后 10 分钟」action：点后取消本条通知，
+ * 10 分钟后再发同一条（可反复稍后）。
  * 有精确闹钟权限走 exact，否则退化为 inexact（可能延迟几分钟）。
  */
 object SpecialDayReminder {
 
     private const val CHANNEL_ID = "special_days"
     private const val EXTRA_ID = "special_day_id"
+
+    /** 通知「稍后 10 分钟」按钮点击（Receiver 收到后排 snooze 闹钟）。 */
+    internal const val ACTION_SNOOZE =
+        "io.github.minglaiyo.calendar.action.SNOOZE_SPECIAL_DAY"
+
+    /** snooze 闹钟到点（Receiver 收到后重发同一条通知）。 */
+    internal const val ACTION_SNOOZE_FIRE =
+        "io.github.minglaiyo.calendar.action.SNOOZE_FIRE_SPECIAL_DAY"
+
+    private const val SNOOZE_MINUTES = 10L
+
+    // snooze 闹钟与通知按钮的 requestCode 基数，与主闹钟（id 本身）错开，
+    // 同一条目的三路 PendingIntent 互不覆盖；action 本身也参与区分。
+    private const val SNOOZE_REQUEST_CODE_BASE = 1_000_000_000
+    private const val SNOOZE_FIRE_REQUEST_CODE_BASE = 1_100_000_000
 
     /** 全量重排：先按当前列表逐条排，删除的条目靠同 requestCode 覆盖/取消。 */
     fun rescheduleAll(context: Context) {
@@ -75,6 +92,60 @@ object SpecialDayReminder {
         val appContext = context.applicationContext
         val alarmManager = appContext.getSystemService(AlarmManager::class.java) ?: return
         alarmManager.cancel(pendingIntent(appContext, id))
+        // 删除条目时待发的稍后提醒一并取消，通知也撤掉。
+        alarmManager.cancel(snoozeFirePendingIntent(appContext, id))
+        NotificationManagerCompat.from(appContext).cancel(id.toInt())
+    }
+
+    /** 排 10 分钟后重发同一条通知的一次性闹钟（稍后提醒）。 */
+    internal fun scheduleSnooze(context: Context, id: Long) {
+        val appContext = context.applicationContext
+        val alarmManager = appContext.getSystemService(AlarmManager::class.java) ?: return
+        val triggerMillis = System.currentTimeMillis() + SNOOZE_MINUTES * 60_000L
+        val pendingIntent = snoozeFirePendingIntent(appContext, id)
+        if (alarmManager.canScheduleExactAlarms()) {
+            alarmManager.setExactAndAllowWhileIdle(
+                AlarmManager.RTC_WAKEUP,
+                triggerMillis,
+                pendingIntent,
+            )
+        } else {
+            alarmManager.setAndAllowWhileIdle(
+                AlarmManager.RTC_WAKEUP,
+                triggerMillis,
+                pendingIntent,
+            )
+        }
+    }
+
+    /** 撤掉某条已发出的通知（点「稍后 10 分钟」时先撤，10 分钟后再发）。 */
+    internal fun cancelNotification(context: Context, id: Long) {
+        NotificationManagerCompat.from(context.applicationContext)
+            .cancel(id.toInt())
+    }
+
+    private fun snoozePendingIntent(context: Context, id: Long): PendingIntent {
+        val intent = Intent(context, SpecialDayReceiver::class.java)
+            .setAction(ACTION_SNOOZE)
+            .putExtra(EXTRA_ID, id)
+        return PendingIntent.getBroadcast(
+            context,
+            SNOOZE_REQUEST_CODE_BASE + id.toInt(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    private fun snoozeFirePendingIntent(context: Context, id: Long): PendingIntent {
+        val intent = Intent(context, SpecialDayReceiver::class.java)
+            .setAction(ACTION_SNOOZE_FIRE)
+            .putExtra(EXTRA_ID, id)
+        return PendingIntent.getBroadcast(
+            context,
+            SNOOZE_FIRE_REQUEST_CODE_BASE + id.toInt(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
     }
 
     private fun pendingIntent(context: Context, id: Long): PendingIntent {
@@ -106,13 +177,25 @@ object SpecialDayReminder {
         manager.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_ID,
-                "生日纪念提醒",
+                "生日纪念与提醒",
                 NotificationManager.IMPORTANCE_DEFAULT,
             ),
         )
         val today = LocalDate.now()
         val occurrence = SpecialDays.nextOccurrence(day, today, LunarCalendar::lunarToSolar)
         val title = when {
+            day.isReminder -> {
+                val time = "%02d:%02d".format(
+                    day.remindMinuteOfDay / 60,
+                    day.remindMinuteOfDay % 60,
+                )
+                if (occurrence != null && occurrence.date == today) {
+                    "${day.name} · $time"
+                } else {
+                    // 稍后提醒跨过午夜等场景：目标日已过也照常把名称发出来。
+                    day.name
+                }
+            }
             day.isCountdown -> {
                 val left = SpecialDays.countdownDaysLeft(day, today)
                 when {
@@ -154,21 +237,43 @@ object SpecialDayReminder {
             )
             .setAutoCancel(true)
             .setContentIntent(contentIntent)
+            .addAction(
+                R.drawable.ic_notification,
+                "稍后 10 分钟",
+                snoozePendingIntent(appContext, day.id),
+            )
             .build()
         NotificationManagerCompat.from(appContext)
             .notify(day.id.toInt(), notification)
     }
 }
 
-/** 闹钟触发：发通知并续排下一次。 */
+/**
+ * 闹钟触发：发通知并续排下一次（独立提醒触发后无下一次，自动停排）。
+ * 通知「稍后 10 分钟」按钮：撤通知并排 10 分钟后重发；
+ * snooze 闹钟到点：只重发同一条通知，不动主闹钟的续排。
+ */
 class SpecialDayReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val id = SpecialDayReminder.extraId(intent)
         if (id < 0) return
-        val day = SpecialDayRepository(context).load().firstOrNull { it.id == id }
-            ?: return
-        SpecialDayReminder.notify(context, day)
-        SpecialDayReminder.schedule(context, day)
+        when (intent.action) {
+            SpecialDayReminder.ACTION_SNOOZE -> {
+                SpecialDayReminder.cancelNotification(context, id)
+                SpecialDayReminder.scheduleSnooze(context, id)
+            }
+            SpecialDayReminder.ACTION_SNOOZE_FIRE -> {
+                val day = SpecialDayRepository(context).load()
+                    .firstOrNull { it.id == id } ?: return
+                SpecialDayReminder.notify(context, day)
+            }
+            else -> {
+                val day = SpecialDayRepository(context).load()
+                    .firstOrNull { it.id == id } ?: return
+                SpecialDayReminder.notify(context, day)
+                SpecialDayReminder.schedule(context, day)
+            }
+        }
     }
 }
 

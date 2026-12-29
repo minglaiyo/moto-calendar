@@ -75,6 +75,16 @@ data class CalendarInfo(
         get() = accessLevel >= CalendarContract.Calendars.CAL_ACCESS_EDITOR
 }
 
+/**
+ * 事件参会人（只读展示，不做邀请与回复）。
+ * [status] 为 CalendarContract.Attendees.ATTENDEE_STATUS_* 的原始值。
+ */
+data class EventAttendee(
+    val name: String?,
+    val email: String?,
+    val status: Int,
+)
+
 /** 事件详情（Events 原始行，重复事件是整个系列）。 */
 data class EventDetail(
     val eventId: Long,
@@ -93,6 +103,8 @@ data class EventDetail(
     val calendar: CalendarInfo?,
     /** RDATE/EXDATE/例外实例等复杂结构：锁定重复编辑，避免改坏系列。 */
     val hasComplexRecurrence: Boolean = false,
+    /** 参会人（只读）；无参会人或 Provider 不给该表时为空。 */
+    val attendees: List<EventAttendee> = emptyList(),
 ) {
     val canModify: Boolean get() = calendar?.canModify == true
 
@@ -322,7 +334,34 @@ class CalendarRepository(private val context: Context) {
         )
     }
 
-    /** 事件详情（系列原始行 + 提醒 + 所属日历）；不存在/无权限返回 null。 */
+    /**
+     * 切换某个系统日历的可见性（设置页「日历账号与可见性」开关）。
+     * 写 Calendars.VISIBLE，需 WRITE_CALENDAR；无权限/更新 0 行/异常返回 false，
+     * 由 UI 回滚开关并提示，不静默报成功。
+     */
+    fun setCalendarVisible(calendarId: Long, visible: Boolean): Boolean {
+        if (ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.WRITE_CALENDAR,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) return false
+        val values = ContentValues().apply {
+            put(CalendarContract.Calendars.VISIBLE, if (visible) 1 else 0)
+        }
+        return try {
+            val uri = ContentUris.withAppendedId(
+                CalendarContract.Calendars.CONTENT_URI,
+                calendarId,
+            )
+            context.contentResolver.update(uri, values, null, null) > 0
+        } catch (_: SecurityException) {
+            false
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+    }
+
+    /** 事件详情（系列原始行 + 提醒 + 参会人 + 所属日历）；不存在/无权限返回 null。 */
     fun queryEvent(eventId: Long): EventDetail? {
         if (ContextCompat.checkSelfPermission(
                 context,
@@ -397,6 +436,7 @@ class CalendarRepository(private val context: Context) {
                     },
                     calendar = queryCalendars().firstOrNull { it.id == calendarId },
                     hasComplexRecurrence = hasComplexRecurrence,
+                    attendees = queryAttendees(eventId),
                 )
             }
         } catch (_: SecurityException) {
@@ -426,6 +466,69 @@ class CalendarRepository(private val context: Context) {
         } catch (_: IllegalArgumentException) {
             false
         }
+    }
+
+    /**
+     * 参会人列表（姓名/邮箱/状态），按姓名、邮箱排序。
+     * 列缺失的 ROM 降级为空列；姓名与邮箱都空的行不展示。
+     */
+    private fun queryAttendees(eventId: Long): List<EventAttendee> {
+        if (ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_CALENDAR,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) return emptyList()
+        val attendees = mutableListOf<EventAttendee>()
+        try {
+            context.contentResolver.query(
+                CalendarContract.Attendees.CONTENT_URI,
+                arrayOf(
+                    CalendarContract.Attendees.ATTENDEE_NAME,
+                    CalendarContract.Attendees.ATTENDEE_EMAIL,
+                    CalendarContract.Attendees.ATTENDEE_STATUS,
+                ),
+                "${CalendarContract.Attendees.EVENT_ID} = ?",
+                arrayOf(eventId.toString()),
+                null,
+            )?.use { cursor ->
+                val nameIndex =
+                    cursor.getColumnIndex(CalendarContract.Attendees.ATTENDEE_NAME)
+                val emailIndex =
+                    cursor.getColumnIndex(CalendarContract.Attendees.ATTENDEE_EMAIL)
+                val statusIndex =
+                    cursor.getColumnIndex(CalendarContract.Attendees.ATTENDEE_STATUS)
+                while (cursor.moveToNext()) {
+                    val name = if (nameIndex >= 0) {
+                        cursor.getString(nameIndex)?.takeIf { it.isNotBlank() }
+                    } else {
+                        null
+                    }
+                    val email = if (emailIndex >= 0) {
+                        cursor.getString(emailIndex)?.takeIf { it.isNotBlank() }
+                    } else {
+                        null
+                    }
+                    if (name == null && email == null) continue
+                    attendees += EventAttendee(
+                        name = name,
+                        email = email,
+                        status = if (statusIndex >= 0 && !cursor.isNull(statusIndex)) {
+                            cursor.getInt(statusIndex)
+                        } else {
+                            CalendarContract.Attendees.ATTENDEE_STATUS_NONE
+                        },
+                    )
+                }
+            }
+        } catch (_: SecurityException) {
+            return emptyList()
+        } catch (_: IllegalArgumentException) {
+            return emptyList()
+        }
+        return attendees.sortedWith(
+            compareBy<EventAttendee> { it.name ?: it.email.orEmpty() }
+                .thenBy { it.email.orEmpty() },
+        )
     }
 
     private fun queryReminders(eventId: Long): List<EventReminder> {

@@ -27,7 +27,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** 主界面视图模式：月（默认）/ 周 / 年。 */
-enum class CalendarViewMode { MONTH, WEEK, YEAR }
+enum class CalendarViewMode { MONTH, WEEK, YEAR, AGENDA }
 
 data class HomeUiState(
     val selectedDate: LocalDate = LocalDate.now(),
@@ -170,7 +170,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         if (_uiState.value.viewMode == mode) return
         _uiState.update { it.copy(viewMode = mode) }
         if (mode == CalendarViewMode.YEAR) loadYearEventDates()
-        if (mode == CalendarViewMode.WEEK) refreshIfNeeded()
+        if (mode == CalendarViewMode.WEEK || mode == CalendarViewMode.AGENDA) refreshIfNeeded()
     }
 
     /** 年视图点某天：选中并切回月视图。 */

@@ -422,6 +422,20 @@ fun HomeScreen(
                 )
                 return@Column
             }
+            if (state.viewMode == CalendarViewMode.AGENDA) {
+                Agenda(
+                    selectedDate = state.selectedDate,
+                    eventsByDate = state.eventsByDate,
+                    specialsByDate = state.specialsByDate,
+                    permissionGranted = state.permissionGranted,
+                    showFestival = settings.showFestival,
+                    onRequestPermission = stableRequestPermissions,
+                    onEventClick = stableOpenEventHome,
+                    rangeDays = 60,
+                    modifier = Modifier.weight(1f),
+                )
+                return@Column
+            }
             if (state.viewMode == CalendarViewMode.YEAR) {
                 YearView(
                     selectedDate = state.selectedDate,
@@ -571,6 +585,10 @@ private fun TopBar(
                 DropdownMenuItem(
                     text = { Text("年视图") },
                     onClick = { menuOpen = false; onSetViewMode(CalendarViewMode.YEAR) },
+                )
+                DropdownMenuItem(
+                    text = { Text("议程视图") },
+                    onClick = { menuOpen = false; onSetViewMode(CalendarViewMode.AGENDA) },
                 )
                 DropdownMenuItem(
                     text = { Text("生日 · 纪念 · 倒计时") },
@@ -999,6 +1017,7 @@ private fun Agenda(
     showFestival: Boolean,
     onRequestPermission: () -> Unit,
     onEventClick: (CalendarEvent) -> Unit,
+    rangeDays: Long = 0L,
     modifier: Modifier = Modifier,
 ) {
     val days = remember(
@@ -1006,8 +1025,9 @@ private fun Agenda(
         eventsByDate,
         specialsByDate,
         showFestival,
+        rangeDays,
     ) {
-        (0L..0L).mapNotNull { offset ->
+        (0L..rangeDays).mapNotNull { offset ->
             val date = selectedDate.plusDays(offset)
             val events = eventsByDate[date].orEmpty()
             val specials = specialsByDate[date].orEmpty()
@@ -1061,6 +1081,24 @@ private fun Agenda(
             }
         }
         for (day in days) {
+            if (rangeDays > 0) {
+                item(key = "header-${day.date}") {
+                    val today = LocalDate.now()
+                    val suffix = when (day.date) {
+                        today -> " · 今天"
+                        today.plusDays(1) -> " · 明天"
+                        else -> ""
+                    }
+                    Text(
+                        "${day.date.monthValue}月${day.date.dayOfMonth}日 " +
+                            "周" + CalendarDates.weekdayName(day.date.dayOfWeek) + suffix,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+            }
             if (day.mark != null || day.festivals.isNotEmpty()) {
                 item(key = "festival-${day.date}") {
                     FestivalAgendaCard(day)

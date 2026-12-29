@@ -13,7 +13,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 生日/纪念/倒计时纯逻辑单测；农历换算注入假实现
+ * 生日/纪念/倒计时/独立提醒纯逻辑单测；农历换算注入假实现
  * （农历正月初一固定映射到公历 2 月 1 日、腊月三十映射到次年 1 月 31 日）。
  */
 class SpecialDayTest {
@@ -202,6 +202,125 @@ class SpecialDayTest {
         assertTrue(SpecialDays.encode(listOf(day)).endsWith("|1990"))
     }
 
+    private fun reminder() = birthday().copy(
+        kind = SpecialKind.REMINDER,
+        name = "交房租",
+        year = 2027,
+        month = 1,
+        day = 15,
+        lunarYear = null,
+        remindDaysBefore = 0,
+        remindMinuteOfDay = 14 * 60 + 30,
+    )
+
+    @Test
+    fun reminderOccursOnceAtTargetDate() {
+        val day = reminder()
+        // 只有目标年一次发生，前后年份都没有（月视图标记/议程靠此）。
+        assertEquals(
+            listOf(LocalDate.of(2027, 1, 15)),
+            SpecialDays.occurrencesInYear(day, 2027, fakeLunarToSolar).map { it.date },
+        )
+        assertTrue(SpecialDays.occurrencesInYear(day, 2026, fakeLunarToSolar).isEmpty())
+        assertTrue(SpecialDays.occurrencesInYear(day, 2028, fakeLunarToSolar).isEmpty())
+        assertEquals(
+            LocalDate.of(2027, 1, 15),
+            SpecialDays.nextOccurrence(
+                day,
+                LocalDate.of(2027, 1, 15),
+                fakeLunarToSolar,
+            )?.date,
+        )
+        // 过后不再发生。
+        assertNull(
+            SpecialDays.nextOccurrence(day, LocalDate.of(2027, 1, 16), fakeLunarToSolar),
+        )
+        assertEquals(LocalDate.of(2027, 1, 15), SpecialDays.oneShotTarget(day))
+        assertNull(SpecialDays.countdownTarget(day))
+        assertEquals("提醒", SpecialDays.kindLabel(day.kind))
+        val occurrence = SpecialDays.nextOccurrence(
+            day,
+            LocalDate.of(2026, 12, 27),
+            fakeLunarToSolar,
+        )
+        assertEquals("", SpecialDays.yearsLabel(occurrence!!))
+    }
+
+    @Test
+    fun reminderTriggersAtTargetTimeWithoutAdvance() {
+        val day = reminder()
+        // 目标日 14:30 触发；即使存量数据提前天数非 0 也恒不提前。
+        assertEquals(
+            LocalDateTime.of(2027, 1, 15, 14, 30),
+            SpecialDays.nextReminderAt(
+                day.copy(remindDaysBefore = 3),
+                LocalDateTime.of(2026, 12, 27, 10, 0),
+                fakeLunarToSolar,
+            ),
+        )
+        // 当天触发时刻已过：一次性条目不再补发、也没有下一次。
+        assertNull(
+            SpecialDays.nextReminderAt(
+                day,
+                LocalDateTime.of(2027, 1, 15, 14, 31),
+                fakeLunarToSolar,
+            ),
+        )
+        assertNull(
+            SpecialDays.nextReminderAt(
+                day,
+                LocalDateTime.of(2027, 1, 16, 0, 0),
+                fakeLunarToSolar,
+            ),
+        )
+    }
+
+    @Test
+    fun parseContactBirthdayFormats() {
+        // 无年份与带年份两种联系人写法。
+        assertEquals(
+            SpecialDays.ContactBirthday(null, 3, 5),
+            SpecialDays.parseContactBirthday("--03-05"),
+        )
+        assertEquals(
+            SpecialDays.ContactBirthday(1990, 3, 5),
+            SpecialDays.parseContactBirthday("1990-03-05"),
+        )
+        // 无年份 2 月 29 日合法；非闰年带年份的 2 月 29 日不合法。
+        assertEquals(
+            SpecialDays.ContactBirthday(null, 2, 29),
+            SpecialDays.parseContactBirthday("--02-29"),
+        )
+        assertNull(SpecialDays.parseContactBirthday("2027-02-29"))
+        assertEquals(
+            SpecialDays.ContactBirthday(2028, 2, 29),
+            SpecialDays.parseContactBirthday("2028-02-29"),
+        )
+        // 无法识别的一律跳过（null）。
+        assertNull(SpecialDays.parseContactBirthday(null))
+        assertNull(SpecialDays.parseContactBirthday(""))
+        assertNull(SpecialDays.parseContactBirthday("03/05"))
+        assertNull(SpecialDays.parseContactBirthday("--13-01"))
+        assertNull(SpecialDays.parseContactBirthday("--04-31"))
+    }
+
+    @Test
+    fun contactBirthdayDedupeKey() {
+        // 姓名去空白、忽略大小写后与月日组成去重键。
+        assertEquals(
+            SpecialDays.contactBirthdayKey("妈妈", 3, 5),
+            SpecialDays.contactBirthdayKey(" 妈妈 ", 3, 5),
+        )
+        assertEquals(
+            SpecialDays.contactBirthdayKey("Alice", 3, 5),
+            SpecialDays.contactBirthdayKey("alice", 3, 5),
+        )
+        assertTrue(
+            SpecialDays.contactBirthdayKey("妈妈", 3, 5) !=
+                SpecialDays.contactBirthdayKey("妈妈", 3, 6),
+        )
+    }
+
     @Test
     fun encodeDecodeRoundTrip() {
         val days = listOf(
@@ -213,6 +332,7 @@ class SpecialDayTest {
                 year = 2027,
                 lunarYear = null,
             ),
+            reminder().copy(id = 3, note = "带身份证"),
         )
         assertEquals(days, SpecialDays.decode(SpecialDays.encode(days)))
         assertEquals(emptyList<SpecialDay>(), SpecialDays.decode(""))

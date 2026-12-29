@@ -1,7 +1,11 @@
 package io.github.minglaiyo.calendar.ui
 
 import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
+import android.provider.ContactsContract
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -31,6 +35,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
@@ -62,6 +67,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,6 +81,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.minglaiyo.calendar.data.SpecialDayRepository
 import io.github.minglaiyo.calendar.data.SettingsStore
@@ -91,16 +98,22 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneOffset
 import java.time.temporal.ChronoUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
- * 生日/纪念日/倒计时（对齐原版 ReminderListActivity 布局与弹窗逻辑）：
+ * 生日/纪念日/倒计时/独立提醒（对齐原版 ReminderListActivity 布局与弹窗逻辑）：
  * - 列表页 reminder_list_fragment：顶部大数字头（最近一条还有几天）+
- *   ExpandableListView 分组（生日/纪念日/倒计时，可折叠）+ 空状态图+文案；
+ *   ExpandableListView 分组（生日/纪念日/倒计时/提醒，可折叠）+ 空状态图+文案；
  *   长按条目弹操作底页（编辑/删除），删除走居中确认（底页只做选择类）。
  * - 编辑页 birthday_edit_layout / editcountdown_fragment：顶部大标题输入、
  *   类型页签（选中下划线）、逐行「标签 + 值 + ›」点开选择底页；
  *   生日不许选未来日期（原版文案），有未保存修改返回先确认放弃。
- * 本地存储 + 通知提醒；保存/删除后重排闹钟并回调首页刷新标记。
+ *   独立提醒为一次性：只编名称/日期/时刻/备注，无农历基准/年份/提前天数。
+ * - 「从联系人导入生日」入口：申请 READ_CONTACTS 后查联系人生日事件，
+ *   按姓名+月日去重导入为生日条目。
+ * 本地存储 + 通知提醒；保存/删除/导入后重排闹钟并回调首页刷新标记。
  * 除联想账号/广告外不缺项；颜色走 MD 动态取色，全圆角、无直角。
  */
 @Composable
@@ -124,6 +137,71 @@ fun SpecialDaysScreen(
     fun requestNotificationPermission() {
         if (Build.VERSION.SDK_INT >= 33) {
             notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    // 从联系人导入生日：查询与落库走 IO 线程，结果回主线程刷新列表/闹钟/Toast。
+    val importScope = rememberCoroutineScope()
+    var importingContacts by remember { mutableStateOf(false) }
+    fun importContactBirthdays() {
+        if (importingContacts) return
+        importingContacts = true
+        importScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                importBirthdaysFromContacts(context, repository)
+            }
+            importingContacts = false
+            if (result == null) {
+                Toast.makeText(
+                    context,
+                    "读取联系人失败，未导入生日",
+                    Toast.LENGTH_SHORT,
+                ).show()
+                return@launch
+            }
+            days = repository.load()
+            result.imported.forEach { SpecialDayReminder.schedule(context, it) }
+            if (result.imported.isNotEmpty()) {
+                requestNotificationPermission()
+                onChanged()
+            }
+            Toast.makeText(
+                context,
+                when {
+                    result.imported.isEmpty() && result.skipped == 0 ->
+                        "联系人中没有可导入的生日"
+                    result.skipped == 0 ->
+                        "已导入 ${result.imported.size} 个生日"
+                    else ->
+                        "已导入 ${result.imported.size} 个生日，" +
+                            "跳过 ${result.skipped} 个（重复或日期无法识别）"
+                },
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
+    val contactsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            importContactBirthdays()
+        } else {
+            Toast.makeText(
+                context,
+                "未获得联系人权限，无法导入生日",
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
+    fun requestContactImport() {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_CONTACTS,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            importContactBirthdays()
+        } else {
+            contactsLauncher.launch(Manifest.permission.READ_CONTACTS)
         }
     }
 
@@ -189,7 +267,49 @@ fun SpecialDaysScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            SpecialTopBar(title = "生日 · 纪念 · 倒计时", onBack = onBack)
+            SpecialTopBar(title = "生日 · 纪念 · 倒计时 · 提醒", onBack = onBack)
+            // 从联系人导入生日入口（空状态时也在，方便首次导入）。
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .clickable(role = Role.Button, enabled = !importingContacts) {
+                        requestContactImport()
+                    }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Filled.Person,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 14.dp),
+                ) {
+                    Text(
+                        if (importingContacts) "正在导入联系人生日…" else "从联系人导入生日",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        "读取联系人里记的生日，按姓名和月日去重",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+                Icon(
+                    Icons.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             if (sorted.isEmpty()) {
                 // 原版空状态：居中图 + 文案（reminder_list_fragment 空视图）。
                 Column(
@@ -213,7 +333,7 @@ fun SpecialDaysScreen(
                         )
                     }
                     Text(
-                        "还没有生日、纪念日或倒计时",
+                        "还没有生日、纪念日、倒计时或提醒",
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -221,7 +341,8 @@ fun SpecialDaysScreen(
                         modifier = Modifier.padding(top = 20.dp),
                     )
                     Text(
-                        "点右下角添加，支持公历、农历与双提醒，到时通知你。",
+                        "点右下角添加，支持公历、农历与双提醒，到时通知你；" +
+                            "也可以从联系人导入生日。",
                         fontSize = 14.sp,
                         lineHeight = 21.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -300,7 +421,7 @@ fun SpecialDaysScreen(
     }
 
     if (showNewKindSheet) {
-        // 原版新建先选类型，再进对应编辑页（生日/纪念日/倒计时各一页）。
+        // 原版新建先选类型，再进对应编辑页（四类各一页）。
         CalendarBottomSheet(title = "新建", onDismiss = { showNewKindSheet = false }) {
             for (kind in SpecialKind.entries) {
                 SheetOptionRow(
@@ -310,6 +431,7 @@ fun SpecialDaysScreen(
                         SpecialKind.BIRTHDAY -> "公历 / 农历 / 双提醒，显示年龄"
                         SpecialKind.ANNIVERSARY -> "每年重复，显示周年数"
                         SpecialKind.COUNTDOWN -> "到目标日还剩几天"
+                        SpecialKind.REMINDER -> "一次性，目标日到时刻通知你"
                     },
                 ) {
                     showNewKindSheet = false
@@ -362,7 +484,8 @@ fun SpecialDaysScreen(
 @Composable
 private fun NearestHeader(day: SpecialDay, next: SpecialOccurrence?, today: LocalDate) {
     val left = when {
-        day.isCountdown -> SpecialDays.countdownDaysLeft(day, today)
+        day.isOneShot -> SpecialDays.oneShotTarget(day)
+            ?.let { ChronoUnit.DAYS.between(today, it) }
         next != null -> ChronoUnit.DAYS.between(today, next.date)
         else -> null
     }
@@ -476,7 +599,8 @@ private fun SheetOptionRow(
 private fun kindIcon(kind: SpecialKind): ImageVector = when (kind) {
     SpecialKind.BIRTHDAY -> Icons.Filled.Person
     SpecialKind.ANNIVERSARY -> Icons.Filled.Favorite
-    SpecialKind.COUNTDOWN -> Icons.Filled.Notifications
+    SpecialKind.COUNTDOWN -> Icons.Filled.DateRange
+    SpecialKind.REMINDER -> Icons.Filled.Notifications
 }
 
 @Composable
@@ -524,6 +648,9 @@ private fun SpecialDayCard(
         SpecialKind.COUNTDOWN ->
             MaterialTheme.colorScheme.tertiaryContainer to
                 MaterialTheme.colorScheme.onTertiaryContainer
+        SpecialKind.REMINDER ->
+            MaterialTheme.colorScheme.errorContainer to
+                MaterialTheme.colorScheme.onErrorContainer
     }
     Card(
         modifier = Modifier
@@ -574,7 +701,7 @@ private fun SpecialDayCard(
                 Text(
                     listOf(
                         specialDateLabel(day),
-                        if (day.isCountdown) {
+                        if (day.isOneShot) {
                             ""
                         } else {
                             SpecialDays.basisLabel(day.basis)
@@ -588,7 +715,17 @@ private fun SpecialDayCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 3.dp),
                 )
-                if (next != null && !day.isCountdown) {
+                if (day.isReminder) {
+                    Text(
+                        "%02d:%02d 提醒".format(
+                            day.remindMinuteOfDay / 60,
+                            day.remindMinuteOfDay % 60,
+                        ),
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 1.dp),
+                    )
+                } else if (next != null && !day.isCountdown) {
                     Text(
                         "下次 ${next.date.year}年${next.date.monthValue}月" +
                             "${next.date.dayOfMonth}日" +
@@ -622,7 +759,7 @@ internal fun specialCountdownLabel(day: SpecialDay, today: LocalDate): String =
     specialCountdownLabel(
         day,
         today,
-        if (day.isCountdown) {
+        if (day.isOneShot) {
             null
         } else {
             SpecialDays.nextOccurrence(day, today, LunarCalendar::lunarToSolar)
@@ -635,11 +772,12 @@ private fun specialCountdownLabel(
     today: LocalDate,
     next: SpecialOccurrence?,
 ): String {
-    if (day.isCountdown) {
-        val left = SpecialDays.countdownDaysLeft(day, today) ?: return ""
+    if (day.isOneShot) {
+        val target = SpecialDays.oneShotTarget(day) ?: return ""
+        val left = ChronoUnit.DAYS.between(today, target)
         return when {
             left == 0L -> "就是今天"
-            left > 0 -> "还剩 $left 天"
+            left > 0 -> if (day.isCountdown) "还剩 $left 天" else "还有 $left 天"
             else -> "已过 ${-left} 天"
         }
     }
@@ -648,12 +786,14 @@ private fun specialCountdownLabel(
     return if (left == 0L) "就是今天" else "还有 $left 天"
 }
 
-/** 日期文案：公历/农历/双提醒/倒计时目标日。 */
+/** 日期文案：公历/农历/双提醒/倒计时目标日/提醒目标日与时刻。 */
 internal fun specialDateLabel(day: SpecialDay): String {
     val solar = "${day.month}月${day.day}日"
     val lunar = "农历${LunarCalendar.monthName(day.lunarMonth, day.lunarLeap)}" +
         LunarCalendar.dayName(day.lunarDay)
     return when {
+        day.isReminder -> "${day.year}年$solar " +
+            "%02d:%02d".format(day.remindMinuteOfDay / 60, day.remindMinuteOfDay % 60)
         day.isCountdown -> "${day.year}年$solar"
         day.basis == SpecialBasis.SOLAR ->
             if (day.year != null) "${day.year}年$solar" else solar
@@ -733,6 +873,9 @@ private fun SpecialDayEditor(
 
     fun buildDraft(): SpecialDay {
         val isCountdown = kind == SpecialKind.COUNTDOWN
+        val isReminder = kind == SpecialKind.REMINDER
+        // 一次性条目（倒计时/独立提醒）：目标年月日恒有值、无农历基准。
+        val isOneShot = isCountdown || isReminder
         // 编辑已有条目且日期没动过：公历/农历两套字段原样保留，只改用户
         // 动过的其它项。锚点只是当年/当前年的还原（不记年份用当前年拼、
         // 2 月 29 日平年钳 28 日、农历三十遇廿九月钳廿九、双提醒农历字段
@@ -747,9 +890,9 @@ private fun SpecialDayEditor(
             id = initial?.id ?: 0L,
             kind = kind,
             name = name.trim(),
-            basis = if (isCountdown) SpecialBasis.SOLAR else basis,
+            basis = if (isOneShot) SpecialBasis.SOLAR else basis,
             year = when {
-                isCountdown -> storedYear ?: anchorDate.year
+                isOneShot -> storedYear ?: anchorDate.year
                 !rememberYear -> null
                 else -> storedYear ?: anchorDate.year
             },
@@ -759,11 +902,12 @@ private fun SpecialDayEditor(
             lunarDay = stored?.lunarDay ?: anchorLunar.day,
             lunarLeap = stored?.lunarLeap ?: anchorLunar.isLeapMonth,
             lunarYear = when {
-                isCountdown || !rememberYear -> null
+                isOneShot || !rememberYear -> null
                 storedYear != null -> stored?.lunarYear
                 else -> anchorLunar.year
             },
-            remindDaysBefore = remindDaysBefore,
+            // 独立提醒恒不提前：触发时刻就是 remindMinuteOfDay。
+            remindDaysBefore = if (isReminder) 0 else remindDaysBefore,
             remindMinuteOfDay = remindTime.hour * 60 + remindTime.minute,
             note = note.trim(),
         )
@@ -881,6 +1025,7 @@ private fun SpecialDayEditor(
                                     SpecialKind.BIRTHDAY -> "谁的生日"
                                     SpecialKind.ANNIVERSARY -> "纪念日名称"
                                     SpecialKind.COUNTDOWN -> "倒计时名称"
+                                    SpecialKind.REMINDER -> "提醒名称"
                                 },
                             )
                         },
@@ -890,7 +1035,9 @@ private fun SpecialDayEditor(
                             .fillMaxWidth()
                             .padding(vertical = 12.dp),
                     )
-                    if (kind != SpecialKind.COUNTDOWN) {
+                    if (kind == SpecialKind.BIRTHDAY ||
+                        kind == SpecialKind.ANNIVERSARY
+                    ) {
                         ClickRow(
                             label = "日期基准",
                             value = SpecialDays.basisLabel(basis),
@@ -898,14 +1045,27 @@ private fun SpecialDayEditor(
                         )
                     }
                     ClickRow(
-                        label = if (kind == SpecialKind.COUNTDOWN) "目标日" else "日期",
+                        label = when (kind) {
+                            SpecialKind.COUNTDOWN -> "目标日"
+                            SpecialKind.REMINDER -> "提醒日期"
+                            else -> "日期"
+                        },
                         // draft 的两套字段：未改日期时是已存值（不记年份的
                         // 2 月 29 日/农历三十、双提醒的农历日都按存的显示，
                         // 年份不记时借锚点年份占位），改了日期即所选日推算值。
-                        value = "${draft.year ?: anchorDate.year}年${draft.month}月" +
-                            "${draft.day}日 · 农历" +
-                            LunarCalendar.monthName(draft.lunarMonth, draft.lunarLeap) +
-                            LunarCalendar.dayName(draft.lunarDay),
+                        // 独立提醒只显示公历目标日，不带农历。
+                        value = if (kind == SpecialKind.REMINDER) {
+                            "${draft.year ?: anchorDate.year}年${draft.month}月" +
+                                "${draft.day}日"
+                        } else {
+                            "${draft.year ?: anchorDate.year}年${draft.month}月" +
+                                "${draft.day}日 · 农历" +
+                                LunarCalendar.monthName(
+                                    draft.lunarMonth,
+                                    draft.lunarLeap,
+                                ) +
+                                LunarCalendar.dayName(draft.lunarDay)
+                        },
                         onClick = { sheet = "date" },
                     )
                     if (futureBirthday) {
@@ -917,7 +1077,9 @@ private fun SpecialDayEditor(
                             modifier = Modifier.padding(vertical = 6.dp),
                         )
                     }
-                    if (kind != SpecialKind.COUNTDOWN) {
+                    if (kind == SpecialKind.BIRTHDAY ||
+                        kind == SpecialKind.ANNIVERSARY
+                    ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -939,7 +1101,9 @@ private fun SpecialDayEditor(
                             )
                         }
                     }
-                    if (kind == SpecialKind.COUNTDOWN) {
+                    if (kind == SpecialKind.COUNTDOWN ||
+                        kind == SpecialKind.REMINDER
+                    ) {
                         val left = ChronoUnit.DAYS.between(LocalDate.now(), anchorDate)
                         Text(
                             when {
@@ -962,13 +1126,15 @@ private fun SpecialDayEditor(
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(vertical = 6.dp),
                     )
+                    if (kind != SpecialKind.REMINDER) {
+                        ClickRow(
+                            label = "提前",
+                            value = remindLabel(remindDaysBefore),
+                            onClick = { sheet = "remind" },
+                        )
+                    }
                     ClickRow(
-                        label = "提前",
-                        value = remindLabel(remindDaysBefore),
-                        onClick = { sheet = "remind" },
-                    )
-                    ClickRow(
-                        label = "时刻",
+                        label = if (kind == SpecialKind.REMINDER) "提醒时刻" else "时刻",
                         value = "%02d:%02d".format(remindTime.hour, remindTime.minute),
                         onClick = { sheet = "time" },
                     )
@@ -1211,4 +1377,110 @@ private fun SpecialTimePickDialog(
             },
         )
     }
+}
+
+/** 联系人导入结果：实际落库的条目（待排闹钟）与跳过数（重复/日期无法识别）。 */
+private data class ContactImportResult(
+    val imported: List<SpecialDay>,
+    val skipped: Int,
+)
+
+/**
+ * 查联系人事件里的生日并导入为生日条目（IO 线程调用）。
+ * 无权限时查询会抛 SecurityException、无联系人数据时游标为空，
+ * 都收敛为返回 null 或空结果，不崩；姓名为空、日期无法识别、
+ * 与已有生日（或本批已导入）同名同月日的计入跳过。
+ */
+private fun importBirthdaysFromContacts(
+    context: Context,
+    repository: SpecialDayRepository,
+): ContactImportResult? {
+    val projection = arrayOf(
+        ContactsContract.Data.DISPLAY_NAME,
+        ContactsContract.CommonDataKinds.Event.START_DATE,
+    )
+    val selection = "${ContactsContract.Data.MIMETYPE} = ? AND " +
+        "${ContactsContract.CommonDataKinds.Event.TYPE} = ?"
+    val selectionArgs = arrayOf(
+        ContactsContract.CommonDataKinds.Event.CONTENT_ITEM_TYPE,
+        ContactsContract.CommonDataKinds.Event.TYPE_BIRTHDAY.toString(),
+    )
+    val rows = runCatching {
+        val found = mutableListOf<Pair<String, String?>>()
+        context.contentResolver.query(
+            ContactsContract.Data.CONTENT_URI,
+            projection,
+            selection,
+            selectionArgs,
+            null,
+        )?.use { cursor ->
+            val nameIndex = cursor.getColumnIndex(
+                ContactsContract.Data.DISPLAY_NAME,
+            )
+            val dateIndex = cursor.getColumnIndex(
+                ContactsContract.CommonDataKinds.Event.START_DATE,
+            )
+            while (cursor.moveToNext()) {
+                val name = if (nameIndex >= 0) {
+                    cursor.getString(nameIndex).orEmpty()
+                } else {
+                    ""
+                }
+                val rawDate = if (dateIndex >= 0) {
+                    cursor.getString(dateIndex)
+                } else {
+                    null
+                }
+                found += name to rawDate
+            }
+        }
+        found
+    }.getOrNull() ?: return null
+    val existingKeys = repository.load()
+        .filter { it.kind == SpecialKind.BIRTHDAY }
+        .map { SpecialDays.contactBirthdayKey(it.name, it.month, it.day) }
+        .toMutableSet()
+    val defaults = SettingsStore.state.value
+    val imported = mutableListOf<SpecialDay>()
+    var skipped = 0
+    for ((rawName, rawDate) in rows) {
+        val name = rawName.trim()
+        val birthday = SpecialDays.parseContactBirthday(rawDate)
+        if (name.isEmpty() || birthday == null) {
+            skipped++
+            continue
+        }
+        val key = SpecialDays.contactBirthdayKey(name, birthday.month, birthday.day)
+        if (!existingKeys.add(key)) {
+            skipped++
+            continue
+        }
+        // 农历月日由公历锚点换算存下（与新建生日一致）；无年份的
+        // 2 月 29 日借闰年锚点换算，发生推算时平年钳到 28 日。
+        val anchor = LocalDate.of(
+            birthday.year ?: 2024,
+            birthday.month,
+            birthday.day,
+        )
+        val anchorLunar = LunarCalendar.from(anchor)
+        imported += repository.upsert(
+            SpecialDay(
+                id = 0L,
+                kind = SpecialKind.BIRTHDAY,
+                name = name,
+                basis = SpecialBasis.SOLAR,
+                year = birthday.year,
+                month = birthday.month,
+                day = birthday.day,
+                lunarMonth = anchorLunar.month,
+                lunarDay = anchorLunar.day,
+                lunarLeap = anchorLunar.isLeapMonth,
+                lunarYear = if (birthday.year != null) anchorLunar.year else null,
+                remindDaysBefore = defaults.specialRemindDaysBefore,
+                remindMinuteOfDay = defaults.specialRemindMinuteOfDay,
+                note = "",
+            ),
+        )
+    }
+    return ContactImportResult(imported, skipped)
 }

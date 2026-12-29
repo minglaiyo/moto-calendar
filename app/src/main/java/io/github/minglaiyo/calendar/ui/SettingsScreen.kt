@@ -1,6 +1,7 @@
 package io.github.minglaiyo.calendar.ui
 
 import android.Manifest
+import android.content.pm.PackageManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -13,8 +14,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -43,10 +48,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.minglaiyo.calendar.data.CalendarInfo
 import io.github.minglaiyo.calendar.data.CalendarRepository
@@ -70,7 +77,8 @@ import java.time.ZoneId
 
 /**
  * 设置页：分组顺序对原版 general_preferences（除联想账号/广告）——
- * 显示（lenovo_display_content 开关序 + 夜间/动态取色）→ 周起始 → 提醒 → 时区 → 备份与恢复（ics）。
+ * 显示（lenovo_display_content 开关序 + 夜间/动态取色）→ 周起始 → 提醒 → 时区 →
+ * 日历账号与可见性 → 备份与恢复（ics）→ 关于。
  * 选择类项点开底部选择页（原版 ListPreference 弹窗逻辑）；改动即时写 [SettingsStore] 并刷新小部件。
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -83,8 +91,24 @@ fun SettingsScreen(
     val settings by SettingsStore.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val repository = remember { CalendarRepository(context) }
+    // 关于卡：应用名与版本现取，取不到用兜底文案，不硬编码版本号。
+    val appName = remember {
+        runCatching {
+            context.applicationInfo.loadLabel(context.packageManager).toString()
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "日历"
+    }
+    val versionName = remember {
+        runCatching {
+            context.packageManager.getPackageInfo(
+                context.packageName,
+                PackageManager.PackageInfoFlags.of(0),
+            ).versionName
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "未知版本"
+    }
 
     var calendars by remember { mutableStateOf<List<CalendarInfo>>(emptyList()) }
+    // 正在切换可见性的日历 id：期间禁用其开关，避免连点把乐观状态与落库结果打乱。
+    var visibilityBusyIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var importCalendarId by remember { mutableStateOf<Long?>(null) }
     var busy by remember { mutableStateOf(false) }
     var showSpecialTimePicker by remember { mutableStateOf(false) }
@@ -119,6 +143,54 @@ fun SettingsScreen(
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { reloadCalendars() }
+
+    // 日历可见性：先乐观翻开关，落库失败回滚并提示；成功后回调上层刷新事件与小部件。
+    fun toggleCalendarVisibility(calendar: CalendarInfo, visible: Boolean) {
+        if (calendar.id in visibilityBusyIds) return
+        if (ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.WRITE_CALENDAR,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            Toast.makeText(
+                context,
+                "切换日历可见性需要写入日历权限，请先授权",
+                Toast.LENGTH_LONG,
+            ).show()
+            permissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.READ_CALENDAR,
+                    Manifest.permission.WRITE_CALENDAR,
+                ),
+            )
+            return
+        }
+        calendars = calendars.map {
+            if (it.id == calendar.id) it.copy(visible = visible) else it
+        }
+        visibilityBusyIds = visibilityBusyIds + calendar.id
+        scope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                repository.setCalendarVisible(calendar.id, visible)
+            }
+            visibilityBusyIds = visibilityBusyIds - calendar.id
+            if (saved) {
+                runCatching {
+                    onDataChanged()
+                    WidgetUpdater.refreshAll(context)
+                }
+            } else {
+                calendars = calendars.map {
+                    if (it.id == calendar.id) it.copy(visible = calendar.visible) else it
+                }
+                Toast.makeText(
+                    context,
+                    "切换「${calendar.displayName}」可见性失败，请确认已授权写入日历",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
+    }
 
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
@@ -324,6 +396,72 @@ fun SettingsScreen(
                     )
                 }
 
+                SettingsCard(title = "日历账号与可见性") {
+                    if (calendars.isEmpty()) {
+                        Text(
+                            "未授权日历或系统里没有日历账号，授权后可在这里开关每个日历的显示。",
+                            fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Button(
+                            onClick = {
+                                permissionLauncher.launch(
+                                    arrayOf(
+                                        Manifest.permission.READ_CALENDAR,
+                                        Manifest.permission.WRITE_CALENDAR,
+                                    ),
+                                )
+                            },
+                            shape = RoundedCornerShape(percent = 50),
+                        ) { Text("授权日历") }
+                    } else {
+                        for (calendar in calendars) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            calendar.color?.let { Color(it) }
+                                                ?: MaterialTheme.colorScheme.primary,
+                                        ),
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        calendar.displayName,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        calendar.accountName ?: "本地日历",
+                                        fontSize = 13.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = calendar.visible,
+                                    enabled = calendar.id !in visibilityBusyIds,
+                                    onCheckedChange = { visible ->
+                                        toggleCalendarVisibility(calendar, visible)
+                                    },
+                                )
+                            }
+                        }
+                        Text(
+                            "关闭后该日历的事件将隐藏，重新打开即可恢复显示。",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
                 SettingsCard(title = "备份与恢复") {
                     val writable = calendars.filter { it.canCreate }
                     if (writable.isEmpty()) {
@@ -374,6 +512,16 @@ fun SettingsScreen(
                     }
                     Text(
                         "导出全部事件（含重复规则与提醒）；导入按 UID 去重，重复导入不翻倍。",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                SettingsCard(title = "关于") {
+                    SettingsInfoRow(label = "应用", value = appName)
+                    SettingsInfoRow(label = "版本", value = versionName)
+                    Text(
+                        "仿制 Motorola 日历的布局与操作逻辑；不含联想账号等联想服务，" +
+                            "不含广告；主题色跟随系统动态取色（Material You）。",
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -529,6 +677,29 @@ private fun SwitchRow(
             )
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+/** 只读信息行：左标签右当前值（关于卡用）。 */
+@Composable
+private fun SettingsInfoRow(label: String, value: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            label,
+            fontSize = 15.sp,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            value,
+            fontSize = 14.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

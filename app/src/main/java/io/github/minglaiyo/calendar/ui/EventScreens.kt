@@ -1,6 +1,7 @@
 package io.github.minglaiyo.calendar.ui
 
 import android.content.Intent
+import android.provider.CalendarContract
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -92,6 +93,45 @@ private val EVENT_COLORS: List<Int> = listOf(
 ).map { it.toInt() }
 
 private val TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+
+/** 参会人状态文案（原始值见 CalendarContract.Attendees 的状态常量）。 */
+private fun attendeeStatusLabel(status: Int): String = when (status) {
+    CalendarContract.Attendees.ATTENDEE_STATUS_ACCEPTED -> "已接受"
+    CalendarContract.Attendees.ATTENDEE_STATUS_DECLINED -> "已拒绝"
+    CalendarContract.Attendees.ATTENDEE_STATUS_INVITED -> "已邀请"
+    CalendarContract.Attendees.ATTENDEE_STATUS_TENTATIVE -> "暂定"
+    CalendarContract.Attendees.ATTENDEE_STATUS_NONE -> "未回复"
+    else -> "状态 ${status}"
+}
+
+/**
+ * 编辑器常用时区（时区 id to 城市名）；系统时区与事件原时区在选择页另行置顶，
+ * 不靠这张表覆盖全部时区。
+ */
+private val COMMON_TIME_ZONES: List<Pair<String, String>> = listOf(
+    "Asia/Shanghai" to "上海（中国）",
+    "Asia/Hong_Kong" to "香港",
+    "Asia/Taipei" to "台北",
+    "Asia/Tokyo" to "东京",
+    "Asia/Seoul" to "首尔",
+    "Asia/Singapore" to "新加坡",
+    "Asia/Bangkok" to "曼谷",
+    "Asia/Kolkata" to "加尔各答（印度）",
+    "Asia/Dubai" to "迪拜",
+    "Europe/London" to "伦敦",
+    "Europe/Paris" to "巴黎",
+    "Europe/Berlin" to "柏林",
+    "Europe/Moscow" to "莫斯科",
+    "America/New_York" to "纽约",
+    "America/Chicago" to "芝加哥",
+    "America/Denver" to "丹佛",
+    "America/Los_Angeles" to "洛杉矶",
+    "America/Toronto" to "多伦多",
+    "America/Sao_Paulo" to "圣保罗",
+    "Australia/Sydney" to "悉尼",
+    "Pacific/Auckland" to "奥克兰",
+    "UTC" to "世界协调时",
+)
 
 /** 顶栏：返回 + 标题 + 右侧操作，全圆角无直角。 */
 @Composable
@@ -496,6 +536,50 @@ fun EventDetailScreen(
                             }
                         }
                     }
+                    if (detail.attendees.isNotEmpty()) {
+                        SectionCard {
+                            Text(
+                                "参会人",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
+                            )
+                            for (attendee in detail.attendees) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            attendee.name ?: attendee.email
+                                                ?: "（未命名）",
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                        val email = attendee.email
+                                        if (attendee.name != null && email != null &&
+                                            email != attendee.name
+                                        ) {
+                                            Text(
+                                                email,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme
+                                                    .onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        attendeeStatusLabel(attendee.status),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                        }
+                    }
                     detail.description?.let { description ->
                         SectionCard {
                             Text(
@@ -666,7 +750,7 @@ private fun Stepper(
     }
 }
 
-private enum class EditorDialog { NONE, CALENDAR, REPEAT, REMINDER, START_DATE, START_TIME, END_DATE, END_TIME, UNTIL_DATE }
+private enum class EditorDialog { NONE, CALENDAR, REPEAT, REMINDER, START_DATE, START_TIME, END_DATE, END_TIME, UNTIL_DATE, TIME_ZONE }
 
 /**
  * 事件编辑器：新建（eventId == null）/编辑共用。行序对原版：
@@ -846,11 +930,15 @@ fun EventEditorScreen(
                         onTimeClick = { dialog = EditorDialog.END_TIME },
                         enabled = editable,
                     )
-                    val draftTimeZoneId = draft.timeZoneId
-                    if (!draft.allDay && draftTimeZoneId != null &&
-                        draftTimeZoneId != ZoneId.systemDefault().id
-                    ) {
-                        InfoRow("时区", draftTimeZoneId)
+                    // 时区可选择（原版编辑页时区行）；全天事件固定 UTC，不显示也不改。
+                    // draft.timeZoneId 为 null 表示跟随系统时区。
+                    if (!draft.allDay) {
+                        val systemZoneId = ZoneId.systemDefault().id
+                        ClickRow(
+                            "时区",
+                            draft.timeZoneId ?: "${systemZoneId}（系统时区）",
+                            enabled = editable,
+                        ) { dialog = EditorDialog.TIME_ZONE }
                     }
                     if (validationError != null && draft.calendarId != null) {
                         Text(
@@ -1197,6 +1285,84 @@ fun EventEditorScreen(
                         )
                     },
                 )
+                EditorDialog.TIME_ZONE -> CalendarBottomSheet(
+                    title = "选择时区",
+                    onDismiss = { dialog = EditorDialog.NONE },
+                ) {
+                        Column {
+                            val systemZoneId = ZoneId.systemDefault().id
+                            val currentZoneId = draft.timeZoneId
+                            // 选项三元组：主文案、副文案、写入值（null = 跟随系统时区）。
+                            // 原时区不在常用表里时单独置顶，保证当前项可见可保留；
+                            // 常用表里与系统时区重复的一项去掉，避免两行同区。
+                            val options = buildList {
+                                add(Triple<String, String, String?>(
+                                    "系统时区", systemZoneId, null,
+                                ))
+                                if (currentZoneId != null &&
+                                    currentZoneId != systemZoneId &&
+                                    COMMON_TIME_ZONES.none { it.first == currentZoneId }
+                                ) {
+                                    add(Triple<String, String, String?>(
+                                        currentZoneId, "当前时区", currentZoneId,
+                                    ))
+                                }
+                                for ((zoneId, city) in COMMON_TIME_ZONES) {
+                                    if (zoneId == systemZoneId) continue
+                                    add(Triple<String, String, String?>(
+                                        city, zoneId, zoneId,
+                                    ))
+                                }
+                            }
+                            for (option in options) {
+                                val selected = option.third == currentZoneId ||
+                                    (option.third == null &&
+                                        currentZoneId == systemZoneId)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .clickable(role = Role.Button, enabled = editable) {
+                                            // 全天事件不改时区（行已隐藏，这里再守一道）；
+                                            // 只换锚定时区，墙钟起止时间保持不变。
+                                            if (!draft.allDay) {
+                                                draft = draft.copy(
+                                                    timeZoneId = option.third,
+                                                )
+                                            }
+                                            dialog = EditorDialog.NONE
+                                        }
+                                        .padding(vertical = 12.dp, horizontal = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            option.first,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = if (selected) {
+                                                FontWeight.Bold
+                                            } else {
+                                                FontWeight.Normal
+                                            },
+                                        )
+                                        Text(
+                                            option.second,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme
+                                                .onSurfaceVariant,
+                                        )
+                                    }
+                                    if (selected) {
+                                        Icon(
+                                            Icons.Filled.Check,
+                                            contentDescription = "当前时区",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                }
                 EditorDialog.CALENDAR -> CalendarBottomSheet(
                     title = "选择日历",
                     onDismiss = { dialog = EditorDialog.NONE },

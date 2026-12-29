@@ -1,30 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Adaptive icon monochrome 层（Android 13+ 主题图标）：单色剪影，
-     日历页框 + 页眉 + 日期数字笔画，系统按壁纸配色着色。 -->
+<!-- 主题图标单色层 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- 页框（evenOdd 挖空内页）+ 页眉 -->
     <path
         android:fillColor="#000000"
         android:fillType="evenOdd"
-        android:pathData="M39,30h30a8,8 0 0 1 8,8v32a8,8 0 0 1 -8,8h-30a8,8 0 0 1 -8,-8v-32a8,8 0 0 1 8,-8z
-            M36,45h36v23a5,5 0 0 1 -5,5h-26a5,5 0 0 1 -5,-5z" />
-    <!-- 日期数字 27（笔画） -->
+        android:pathData="M41,33h26a10,10 0,0 1,10 10v24a10,10 0,0 1,-10 10h-26a10,10 0,0 1,-10 -10v-24a10,10 0,0 1,10 -10zM38.5,49a3.5,3.5 0,1 0,7.0 0a3.5,3.5 0,1 0,-7.0 0zM50.5,49a3.5,3.5 0,1 0,7.0 0a3.5,3.5 0,1 0,-7.0 0zM62.5,49a3.5,3.5 0,1 0,7.0 0a3.5,3.5 0,1 0,-7.0 0zM38.5,63a3.5,3.5 0,1 0,7.0 0a3.5,3.5 0,1 0,-7.0 0zM50.5,63a3.5,3.5 0,1 0,7.0 0a3.5,3.5 0,1 0,-7.0 0zM58,63a8,8 0,1 0,16 0a8,8 0,1 0,-16 0z" />
     <path
-        android:fillColor="#00000000"
-        android:strokeColor="#000000"
-        android:strokeWidth="4"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:pathData="M41,58c0,-4 8,-4 8,0c0,4 -8,6 -8,11h9" />
+        android:fillColor="#000000"
+        android:pathData="M61.5,63a4.5,4.5 0,1 0,9.0 0a4.5,4.5 0,1 0,-9.0 0z" />
     <path
-        android:fillColor="#00000000"
-        android:strokeColor="#000000"
-        android:strokeWidth="4"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:pathData="M58,54h10l-6,15" />
+        android:fillColor="#000000"
+        android:pathData="M40.5,29.5a2.5,2.5 0,0 1,5 0v8a2.5,2.5 0,0 1,-5 0z" />
+    <path
+        android:fillColor="#000000"
+        android:pathData="M62.5,29.5a2.5,2.5 0,0 1,5 0v8a2.5,2.5 0,0 1,-5 0z" />
 </vector>

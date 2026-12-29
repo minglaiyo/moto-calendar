@@ -1,34 +1,35 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Adaptive icon 前景层（自绘，Pixel 风）：白底上蓝框日历页 + 蓝页眉 + 蓝色日期数字，
-     全部落在中央 66dp 安全区内，圆形/圆角方形等遮罩下不被裁。 -->
+<!-- 图标前景层：日历页，红点代表今天 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- 日历页蓝框 -->
     <path
-        android:fillColor="#00000000"
-        android:strokeColor="#4285F4"
-        android:strokeWidth="5"
-        android:pathData="M39,30h30a8,8 0 0 1 8,8v32a8,8 0 0 1 -8,8h-30a8,8 0 0 1 -8,-8v-32a8,8 0 0 1 8,-8z" />
-    <!-- 蓝页眉 -->
+        android:fillColor="#FFFFFF"
+        android:pathData="M41,33h26a10,10 0,0 1,10 10v24a10,10 0,0 1,-10 10h-26a10,10 0,0 1,-10 -10v-24a10,10 0,0 1,10 -10z" />
     <path
-        android:fillColor="#4285F4"
-        android:pathData="M39,30h30a8,8 0 0 1 8,8v7h-46v-7a8,8 0 0 1 8,-8z" />
-    <!-- 日期数字 27（笔画自绘） -->
+        android:fillColor="#B9CBF7"
+        android:pathData="M38.5,49a3.5,3.5 0,1 0,7.0 0a3.5,3.5 0,1 0,-7.0 0z" />
     <path
-        android:fillColor="#00000000"
-        android:strokeColor="#4285F4"
-        android:strokeWidth="4"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:pathData="M41,58c0,-4 8,-4 8,0c0,4 -8,6 -8,11h9" />
+        android:fillColor="#B9CBF7"
+        android:pathData="M50.5,49a3.5,3.5 0,1 0,7.0 0a3.5,3.5 0,1 0,-7.0 0z" />
     <path
-        android:fillColor="#00000000"
-        android:strokeColor="#4285F4"
-        android:strokeWidth="4"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:pathData="M58,54h10l-6,15" />
+        android:fillColor="#B9CBF7"
+        android:pathData="M62.5,49a3.5,3.5 0,1 0,7.0 0a3.5,3.5 0,1 0,-7.0 0z" />
+    <path
+        android:fillColor="#B9CBF7"
+        android:pathData="M38.5,63a3.5,3.5 0,1 0,7.0 0a3.5,3.5 0,1 0,-7.0 0z" />
+    <path
+        android:fillColor="#B9CBF7"
+        android:pathData="M50.5,63a3.5,3.5 0,1 0,7.0 0a3.5,3.5 0,1 0,-7.0 0z" />
+    <path
+        android:fillColor="#FF5B4D"
+        android:pathData="M59,63a7,7 0,1 0,14 0a7,7 0,1 0,-14 0z" />
+    <path
+        android:fillColor="#17307A"
+        android:pathData="M40.5,29.5a2.5,2.5 0,0 1,5 0v8a2.5,2.5 0,0 1,-5 0z" />
+    <path
+        android:fillColor="#17307A"
+        android:pathData="M62.5,29.5a2.5,2.5 0,0 1,5 0v8a2.5,2.5 0,0 1,-5 0z" />
 </vector>

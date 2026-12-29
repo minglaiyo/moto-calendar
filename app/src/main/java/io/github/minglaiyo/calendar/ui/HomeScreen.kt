@@ -83,6 +83,10 @@ import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.minglaiyo.calendar.data.CalendarEvent
@@ -122,6 +126,16 @@ fun HomeScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val settings by SettingsStore.state.collectAsStateWithLifecycle()
+
+    // 回前台刷新：权限可能在系统设置里变了、日期可能跨了午夜、外部日程可能已同步。
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) viewModel.onResume()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -354,7 +368,7 @@ fun HomeScreen(
         "settings" -> {
             SettingsScreen(
                 onBack = { screen = "home" },
-                onDataChanged = { viewModel.refresh() },
+                onDataChanged = { viewModel.forceRefreshAll() },
             )
             return
         }

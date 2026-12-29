@@ -67,6 +67,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -126,9 +128,14 @@ fun SpecialDaysScreen(
     val repository = remember { SpecialDayRepository(context) }
     var days by remember { mutableStateOf(repository.load()) }
     // null=列表；id=0 新建；id>0 编辑该条。
-    var editingId by remember { mutableStateOf<Long?>(null) }
-    var editorSession by remember { mutableStateOf(0) }
-    var newKind by remember { mutableStateOf(SpecialKind.BIRTHDAY) }
+    var editingId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var editorSession by rememberSaveable { mutableStateOf(0) }
+    var newKind by rememberSaveable(
+        stateSaver = Saver<SpecialKind, String>(
+            save = { it.name },
+            restore = { SpecialKind.valueOf(it) },
+        ),
+    ) { mutableStateOf(SpecialKind.BIRTHDAY) }
     var showNewKindSheet by remember { mutableStateOf(false) }
 
     // 保存/删除/导入后除了通知首页刷新标记，也刷新桌面倒数小部件。
@@ -224,6 +231,23 @@ fun SpecialDaysScreen(
                     days = repository.load()
                     SpecialDayReminder.schedule(context, stored)
                     requestNotificationPermission()
+                    // 精确闹钟未授权时提醒可能延迟，引导去系统设置开启（只提示不拦截保存）。
+                    val alarmManager = context.getSystemService(android.app.AlarmManager::class.java)
+                    if (alarmManager != null && !alarmManager.canScheduleExactAlarms()) {
+                        Toast.makeText(
+                            context,
+                            "精确闹钟未授权，提醒可能延迟；可在系统设置中为本应用开启",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                        runCatching {
+                            context.startActivity(
+                                android.content.Intent(
+                                    android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                                    android.net.Uri.parse("package:" + context.packageName),
+                                ),
+                            )
+                        }
+                    }
                     editingId = null
                     notifyChanged()
                 },
@@ -817,9 +841,19 @@ private fun SpecialDayEditor(
     onSave: (SpecialDay) -> Unit,
     onDelete: (Long) -> Unit,
 ) {
-    var kind by remember { mutableStateOf(initial?.kind ?: initialKind) }
-    var name by remember { mutableStateOf(initial?.name ?: "") }
-    var basis by remember { mutableStateOf(initial?.basis ?: SpecialBasis.SOLAR) }
+    var kind by rememberSaveable(
+        stateSaver = Saver<SpecialKind, String>(
+            save = { it.name },
+            restore = { SpecialKind.valueOf(it) },
+        ),
+    ) { mutableStateOf(initial?.kind ?: initialKind) }
+    var name by rememberSaveable { mutableStateOf(initial?.name ?: "") }
+    var basis by rememberSaveable(
+        stateSaver = Saver<SpecialBasis, String>(
+            save = { it.name },
+            restore = { SpecialBasis.valueOf(it) },
+        ),
+    ) { mutableStateOf(initial?.basis ?: SpecialBasis.SOLAR) }
     // 以所选公历日期为锚：农历月日由它换算存下（编辑已有条目时先还原锚点日）。
     // initialAnchorDate 记打开时的锚点：用户没改日期时保存原样保留已存的
     // 公历/农历两套字段，不由锚点重算（见 buildDraft）。
@@ -847,13 +881,23 @@ private fun SpecialDayEditor(
             }
         } ?: LocalDate.now()
     }
-    var anchorDate by remember { mutableStateOf(initialAnchorDate) }
-    var rememberYear by remember { mutableStateOf(initial?.year != null) }
+    var anchorDate by rememberSaveable(
+        stateSaver = Saver<LocalDate, Long>(
+            save = { it.toEpochDay() },
+            restore = { LocalDate.ofEpochDay(it) },
+        ),
+    ) { mutableStateOf(initialAnchorDate) }
+    var rememberYear by rememberSaveable { mutableStateOf(initial?.year != null) }
     val defaultSettings by SettingsStore.state.collectAsStateWithLifecycle()
-    var remindDaysBefore by remember {
+    var remindDaysBefore by rememberSaveable {
         mutableStateOf(initial?.remindDaysBefore ?: defaultSettings.specialRemindDaysBefore)
     }
-    var remindTime by remember {
+    var remindTime by rememberSaveable(
+        stateSaver = Saver<LocalTime, Int>(
+            save = { it.hour * 60 + it.minute },
+            restore = { LocalTime.of(it / 60, it % 60) },
+        ),
+    ) {
         mutableStateOf(
             initial?.let {
                 LocalTime.of(it.remindMinuteOfDay / 60, it.remindMinuteOfDay % 60)
@@ -863,7 +907,7 @@ private fun SpecialDayEditor(
             ),
         )
     }
-    var note by remember { mutableStateOf(initial?.note ?: "") }
+    var note by rememberSaveable { mutableStateOf(initial?.note ?: "") }
     // 当前打开的选择底页：date/time/basis/remind，null 为无（原版选择页逻辑）。
     var sheet by remember { mutableStateOf<String?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -873,7 +917,10 @@ private fun SpecialDayEditor(
     // 原版校验：生日不能选未来日期（记年份时才判，年份不记只看月日无从判）。
     val futureBirthday = kind == SpecialKind.BIRTHDAY && rememberYear &&
         anchorDate.isAfter(LocalDate.now())
-    val canSave = name.isNotBlank() && !futureBirthday
+    // 独立提醒是一次性的：时刻已过存下去永远不会触发，禁止保存并提示改时间。
+    val pastReminder = kind == SpecialKind.REMINDER &&
+        !anchorDate.atTime(remindTime).isAfter(java.time.LocalDateTime.now())
+    val canSave = name.isNotBlank() && !futureBirthday && !pastReminder
 
     // 用户是否改过日期：改回打开时的锚点视为没改。
     val dateEdited = anchorDate != initialAnchorDate
@@ -1156,6 +1203,21 @@ private fun SpecialDayEditor(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 8.dp),
+                    )
+                }
+
+                if (pastReminder) {
+                    Text(
+                        "提醒时刻已过，请改到将来的日期和时刻",
+                        fontSize = 14.sp,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                if (futureBirthday) {
+                    Text(
+                        "生日不能选未来日期",
+                        fontSize = 14.sp,
+                        color = MaterialTheme.colorScheme.error,
                     )
                 }
 

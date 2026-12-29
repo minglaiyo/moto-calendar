@@ -2,12 +2,17 @@ package io.github.minglaiyo.calendar.widget
 
 import android.Manifest
 import android.app.PendingIntent
+import android.app.job.JobInfo
+import android.app.job.JobParameters
+import android.app.job.JobScheduler
+import android.app.job.JobService
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.provider.CalendarContract
 import android.util.TypedValue
 import android.widget.RemoteViews
 import androidx.core.content.ContextCompat
@@ -51,13 +56,20 @@ abstract class BaseWidgetProvider(private val kind: WidgetKind) : AppWidgetProvi
         appWidgetIds: IntArray,
     ) {
         // 查询 CalendarProvider 可能慢，放后台线程，goAsync 保活广播。
+        // 后台更新不崩：单个小部件渲染失败只跳过它，不拖垮整批广播。
         val pending = goAsync()
         Thread {
             try {
                 for (id in appWidgetIds) {
-                    val views = WidgetRenderer.render(context, kind)
-                    appWidgetManager.updateAppWidget(id, views)
+                    try {
+                        val views = WidgetRenderer.render(context, kind)
+                        appWidgetManager.updateAppWidget(id, views)
+                    } catch (_: Exception) {
+                        // 保留上一帧内容，等下次刷新/周期更新再试。
+                    }
                 }
+            } catch (_: Exception) {
+                // 同上，后台路径绝不把异常抛回系统。
             } finally {
                 pending.finish()
             }
@@ -67,24 +79,100 @@ abstract class BaseWidgetProvider(private val kind: WidgetKind) : AppWidgetProvi
 
 /** 应用内数据/设置变化后主动刷新全部小部件（不等系统 30 分钟周期）。 */
 object WidgetUpdater {
+
+    /** 日历内容变化监听 Job 的 id（固定值防重复注册）。 */
+    private const val CALENDAR_CHANGE_JOB_ID = 730_001
+
     fun refreshAll(context: Context) {
-        val manager = AppWidgetManager.getInstance(context)
-        val providers = listOf(
-            MonthWidgetProvider::class.java,
-            WeekWidgetProvider::class.java,
-            AgendaWidgetProvider::class.java,
-            CountdownWidgetProvider::class.java,
-        )
-        for (provider in providers) {
-            val ids = manager.getAppWidgetIds(ComponentName(context, provider))
-            if (ids.isEmpty()) continue
-            val intent = Intent(context, provider).apply {
-                action = AppWidgetManager.ACTION_APPWIDGET_UPDATE
-                putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, ids)
+        // 顺带确保内容变化监听在位：外部应用改了系统日历也能及时刷新。
+        scheduleCalendarChangeJob(context)
+        refreshWidgets(context)
+    }
+
+    /** 只发刷新广播（Job 触发时用，避免与重新武装监听互相打架）。 */
+    internal fun refreshWidgets(context: Context) {
+        try {
+            val manager = AppWidgetManager.getInstance(context)
+            val providers = listOf(
+                MonthWidgetProvider::class.java,
+                WeekWidgetProvider::class.java,
+                AgendaWidgetProvider::class.java,
+                CountdownWidgetProvider::class.java,
+            )
+            for (provider in providers) {
+                try {
+                    val ids = manager.getAppWidgetIds(ComponentName(context, provider))
+                    if (ids.isEmpty()) continue
+                    val intent = Intent(context, provider).apply {
+                        action = AppWidgetManager.ACTION_APPWIDGET_UPDATE
+                        putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, ids)
+                    }
+                    context.sendBroadcast(intent)
+                } catch (_: Exception) {
+                    // 单个小部件刷新失败不影响其余，后台路径不崩。
+                }
             }
-            context.sendBroadcast(intent)
+        } catch (_: Exception) {
+            // 同上。
         }
     }
+
+    /**
+     * 注册 JobScheduler 内容 URI 触发器监听系统日历变化。
+     * 已有待执行的同 id Job 时不重复注册（不重置已武装的触发器）；
+     * Job 触发后由 [CalendarChangeJobService] 刷新并重新武装。
+     * 内容触发 Job 不能 persisted，开机/打开应用时靠 refreshAll 补注册。
+     */
+    internal fun scheduleCalendarChangeJob(context: Context) {
+        try {
+            val appContext = context.applicationContext
+            val scheduler = appContext.getSystemService(JobScheduler::class.java)
+                ?: return
+            if (scheduler.getPendingJob(CALENDAR_CHANGE_JOB_ID) != null) return
+            val job = JobInfo.Builder(
+                CALENDAR_CHANGE_JOB_ID,
+                ComponentName(appContext, CalendarChangeJobService::class.java),
+            )
+                .addTriggerContentUri(
+                    JobInfo.TriggerContentUri(
+                        CalendarContract.CONTENT_URI,
+                        JobInfo.TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS,
+                    ),
+                )
+                // 批量写入时合并触发：变化后至少等 2 秒、至多等 10 秒。
+                .setTriggerContentUpdateDelay(2_000L)
+                .setTriggerContentMaxDelay(10_000L)
+                .build()
+            scheduler.schedule(job)
+        } catch (_: Exception) {
+            // 注册失败（如个别 ROM 限制）退回系统周期更新，不崩。
+        }
+    }
+}
+
+/**
+ * 系统日历内容变化时被 JobScheduler 唤醒：刷新全部小部件，
+ * 然后重新武装内容触发器（该类 Job 是一次性的）。
+ * Manifest 里声明，带 BIND_JOB_SERVICE 权限。
+ */
+class CalendarChangeJobService : JobService() {
+    override fun onStartJob(params: JobParameters): Boolean {
+        val appContext = applicationContext
+        Thread {
+            try {
+                WidgetUpdater.refreshWidgets(appContext)
+            } catch (_: Exception) {
+                // 后台刷新不崩。
+            } finally {
+                jobFinished(params, false)
+                // 当前 Job 结束后再注册下一次监听，避免同 id 替换掉正在跑的。
+                WidgetUpdater.scheduleCalendarChangeJob(appContext)
+            }
+        }.start()
+        return true
+    }
+
+    override fun onStopJob(params: JobParameters): Boolean = false
 }
 
 object WidgetRenderer {
@@ -282,30 +370,36 @@ object WidgetRenderer {
         views.setTextViewText(R.id.widget_subtitle, subtitle(settings, today))
         val to = today.plusDays(6)
         val events = repository.queryEvents(today, to)
-            .sortedWith(
-                compareBy<CalendarEvent> { it.beginMillis }
-                    .thenByDescending { it.allDay },
-            )
         val specials = specialOccurrences(context, today, to)
-        val lines = mutableListOf<RemoteViews>()
+        // 生日/纪念/提醒与日程混排：统一按日期时刻排序后截前 6 行，
+        // 不再特殊日整段排在日程前面。
+        val entries = mutableListOf<Triple<Long, Int, String>>()
         for (occurrence in specials) {
-            if (lines.size >= 6) break
             val years = SpecialDays.yearsLabel(occurrence)
-            lines += line(
-                context,
+            entries += Triple(
+                specialSortMillis(occurrence),
+                0,
                 "${datePrefix(occurrence.date, today)} " +
                     "${occurrence.day.name} ${SpecialDays.kindLabel(occurrence.day.kind)}" +
                     if (years.isNotBlank()) " · $years" else "",
             )
         }
         for (event in events) {
-            if (lines.size >= 6) break
             val firstDate = event.dates().firstOrNull { !it.isBefore(today) } ?: continue
-            lines += line(
-                context,
+            entries += Triple(
+                eventSortMillis(event, firstDate),
+                1,
                 "${datePrefix(firstDate, today)} ${timeLabel(event)} ${event.title}",
             )
         }
+        val lines = entries
+            .sortedWith(
+                compareBy<Triple<Long, Int, String>> { it.first }
+                    .thenBy { it.second }
+                    .thenBy { it.third },
+            )
+            .take(6)
+            .map { line(context, it.third) }
         if (lines.isEmpty()) {
             views.addView(
                 R.id.widget_container,
@@ -377,19 +471,58 @@ object WidgetRenderer {
         events: List<CalendarEvent>,
         maxLines: Int,
     ): List<RemoteViews> {
-        val lines = mutableListOf<RemoteViews>()
+        // 与议程组件同口径：特殊日与今日日程按时刻混排。
+        val entries = mutableListOf<Triple<Long, Int, String>>()
         for (occurrence in specialOccurrences(context, today, today)) {
-            if (lines.size >= maxLines) break
-            lines += line(
-                context,
+            entries += Triple(
+                specialSortMillis(occurrence),
+                0,
                 "${occurrence.day.name} ${SpecialDays.kindLabel(occurrence.day.kind)}",
             )
         }
         for (event in events) {
-            if (lines.size >= maxLines) break
-            lines += line(context, "${timeLabel(event)} ${event.title}")
+            entries += Triple(
+                eventSortMillis(event, today),
+                1,
+                "${timeLabel(event)} ${event.title}",
+            )
         }
-        return lines
+        return entries
+            .sortedWith(
+                compareBy<Triple<Long, Int, String>> { it.first }
+                    .thenBy { it.second }
+                    .thenBy { it.third },
+            )
+            .take(maxLines)
+            .map { line(context, it.third) }
+    }
+
+    /**
+     * 特殊日排序时刻：独立提醒按提醒时刻，其余（生日/纪念/倒计时）
+     * 按当天零点，与全天事件同档排在定时日程前面。
+     */
+    private fun specialSortMillis(occurrence: SpecialOccurrence): Long {
+        val minute = if (occurrence.day.isReminder) {
+            occurrence.day.remindMinuteOfDay
+        } else {
+            0
+        }
+        return occurrence.date.atTime(minute / 60, minute % 60)
+            .atZone(ZoneId.systemDefault())
+            .toInstant()
+            .toEpochMilli()
+    }
+
+    /**
+     * 日程排序时刻：全天事件 begin 是 UTC 午夜，直接比会排到上午之后，
+     * 归一化为展示日期的本地零点；跨天进行中的定时事件以展示日零点计，
+     * 不因开始时刻在过去而排到最前。
+     */
+    private fun eventSortMillis(event: CalendarEvent, displayDate: LocalDate): Long {
+        val dayStart = displayDate.atStartOfDay(ZoneId.systemDefault())
+            .toInstant()
+            .toEpochMilli()
+        return if (event.allDay) dayStart else maxOf(event.beginMillis, dayStart)
     }
 
     private fun specialOccurrences(context: Context, from: LocalDate, to: LocalDate) =

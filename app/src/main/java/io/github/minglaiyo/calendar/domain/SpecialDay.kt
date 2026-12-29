@@ -281,11 +281,32 @@ object SpecialDays {
         .replace("\n", "%0A")
         .replace("\r", "%0D")
 
-    private fun unescape(value: String): String = value
-        .replace("%0D", "\r")
-        .replace("%0A", "\n")
-        .replace("%7C", "|")
-        .replace("%25", "%")
+    /**
+     * 严格反转义：% 必须组成 encode 写出的四种转义之一，
+     * 其它 % 序列（截断/手改坏）返回 null，不静默当普通字符收下。
+     */
+    private fun unescapeStrict(value: String): String? {
+        val builder = StringBuilder()
+        var i = 0
+        while (i < value.length) {
+            val c = value[i]
+            if (c != '%') {
+                builder.append(c)
+                i++
+                continue
+            }
+            if (i + 2 >= value.length) return null
+            when (value.substring(i + 1, i + 3).uppercase()) {
+                "25" -> builder.append('%')
+                "7C" -> builder.append('|')
+                "0A" -> builder.append('\n')
+                "0D" -> builder.append('\r')
+                else -> return null
+            }
+            i += 3
+        }
+        return builder.toString()
+    }
 
     fun encode(days: List<SpecialDay>): String = days.joinToString("\n") { day ->
         listOf(
@@ -322,33 +343,101 @@ object SpecialDays {
                     ?.let { LunarCalendar.isLegacyExtendedYear(it) } == true)
         }
 
-    /** 解析失败的行跳过（存储损坏时不拖垮整表）。 */
+    /** 年份合理范围（起始年/目标年/农历年归一化后）：防极端值让推算抛错或空转。 */
+    private val YEAR_RANGE = 1800..2200
+
+    /** 严格整数：只认可选负号加数字（不收 +5、空格、小数）。 */
+    private fun strictInt(raw: String): Int? =
+        if (Regex("-?\\d+").matches(raw)) raw.toIntOrNull() else null
+
+    private fun strictLong(raw: String): Long? =
+        if (Regex("-?\\d+").matches(raw)) raw.toLongOrNull() else null
+
+    /**
+     * 严格解析一行（14 字段），任一字段非法返回 null：
+     * id 为正、kind/basis 为合法枚举、姓名非空、转义合法、
+     * 年份在 [YEAR_RANGE]（空=不记年份；一次性条目必须有目标年）、
+     * 公历月 1..12 且日为该月合法日（2 月 29 日按闰年口径放行，
+     * 平年发生时钳到 28 日）、农历月 1..12/日 1..30、闰月 flag 只认 0/1、
+     * 提前天数 0..30、提醒时刻 0..1439。
+     * 农历年先归一化旧 EXTENDED 值再查范围，旧落盘数据不因此被拒。
+     */
+    private fun decodeLineStrict(line: String): SpecialDay? {
+        val parts = line.split("|")
+        if (parts.size != 14) return null
+        val id = strictLong(parts[0])?.takeIf { it > 0 } ?: return null
+        val kind = SpecialKind.entries.firstOrNull { it.name == parts[1] } ?: return null
+        val name = unescapeStrict(parts[2])?.takeIf { it.isNotBlank() } ?: return null
+        val basis = SpecialBasis.entries.firstOrNull { it.name == parts[3] } ?: return null
+        val year = when {
+            parts[4].isEmpty() -> null
+            else -> strictInt(parts[4])?.takeIf { it in YEAR_RANGE } ?: return null
+        }
+        // 倒计时/独立提醒的目标年恒有值，缺了就是坏行。
+        if ((kind == SpecialKind.COUNTDOWN || kind == SpecialKind.REMINDER) &&
+            year == null
+        ) {
+            return null
+        }
+        val month = strictInt(parts[5])?.takeIf { it in 1..12 } ?: return null
+        val day = strictInt(parts[6]) ?: return null
+        // 借闰年校验月日合法性（4 月 31 日拒、2 月 29 日放行）。
+        if (runCatching { LocalDate.of(2024, month, day) }.isFailure) return null
+        val lunarMonth = strictInt(parts[7])?.takeIf { it in 1..12 } ?: return null
+        val lunarDay = strictInt(parts[8])?.takeIf { it in 1..30 } ?: return null
+        val lunarLeap = when (parts[9]) {
+            "1" -> true
+            "0" -> false
+            else -> return null
+        }
+        val remindDaysBefore = strictInt(parts[10])?.takeIf { it in 0..30 } ?: return null
+        val remindMinuteOfDay = strictInt(parts[11])?.takeIf { it in 0..1439 } ?: return null
+        val note = unescapeStrict(parts[12]) ?: return null
+        val lunarYear = when {
+            parts[13].isEmpty() -> null
+            else -> strictInt(parts[13])
+                ?.let { LunarCalendar.normalizeStoredLunarYear(it) }
+                ?.takeIf { it in YEAR_RANGE }
+                ?: return null
+        }
+        return SpecialDay(
+            id = id,
+            kind = kind,
+            name = name,
+            basis = basis,
+            year = year,
+            month = month,
+            day = day,
+            lunarMonth = lunarMonth,
+            lunarDay = lunarDay,
+            lunarLeap = lunarLeap,
+            remindDaysBefore = remindDaysBefore,
+            remindMinuteOfDay = remindMinuteOfDay,
+            note = note,
+            lunarYear = lunarYear,
+        )
+    }
+
+    /**
+     * 解析失败或字段越界的行跳过（存储损坏时不拖垮整表，
+     * 也不让月=13 之类越界值进推算抛错）。空文本返回空表。
+     */
     fun decode(text: String): List<SpecialDay> {
         if (text.isBlank()) return emptyList()
-        return text.lineSequence().mapNotNull { line ->
-            val parts = line.split("|")
-            if (parts.size != 14) return@mapNotNull null
-            runCatching {
-                SpecialDay(
-                    id = parts[0].toLong(),
-                    kind = SpecialKind.valueOf(parts[1]),
-                    name = unescape(parts[2]),
-                    basis = SpecialBasis.valueOf(parts[3]),
-                    year = parts[4].toIntOrNull(),
-                    month = parts[5].toInt(),
-                    day = parts[6].toInt(),
-                    lunarMonth = parts[7].toInt(),
-                    lunarDay = parts[8].toInt(),
-                    lunarLeap = parts[9] == "1",
-                    remindDaysBefore = parts[10].toInt(),
-                    remindMinuteOfDay = parts[11].toInt(),
-                    note = unescape(parts[12]),
-                    // 读取即归一化：旧版落盘的 EXTENDED 农历年减偏移，
-                    // 正常年份原样保留。
-                    lunarYear = parts[13].toIntOrNull()
-                        ?.let { LunarCalendar.normalizeStoredLunarYear(it) },
-                )
-            }.getOrNull()
-        }.toList()
+        return text.lineSequence().mapNotNull { decodeLineStrict(it) }.toList()
+    }
+
+    /**
+     * 严格解析整表（备份恢复用）：任一行非法/越界、行间有空行、
+     * id 重复都返回 null，调用方整表拒绝、不落盘。
+     * 空文本是合法的空表；文本末尾的换行（空行）容忍。
+     */
+    fun decodeStrict(text: String): List<SpecialDay>? {
+        if (text.isBlank()) return emptyList()
+        val lines = text.lineSequence().toList().dropLastWhile { it.isEmpty() }
+        if (lines.any { it.isBlank() }) return null
+        val days = lines.map { decodeLineStrict(it) ?: return null }
+        if (days.distinctBy { it.id }.size != days.size) return null
+        return days
     }
 }

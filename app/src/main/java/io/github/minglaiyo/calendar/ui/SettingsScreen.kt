@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.minglaiyo.calendar.data.CalendarInfo
 import io.github.minglaiyo.calendar.data.CalendarRepository
 import io.github.minglaiyo.calendar.data.HolidayPackStore
@@ -97,7 +98,9 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val settings by SettingsStore.state.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope()
+    // 长任务跑 ViewModel 作用域，旋转不中断导入/恢复。
+    val settingsViewModel: SettingsViewModel = viewModel()
+    val scope = settingsViewModel.workScope
     val repository = remember { CalendarRepository(context) }
     // 关于卡：应用名与版本现取，取不到用兜底文案，不硬编码版本号。
     val appName = remember {
@@ -259,15 +262,21 @@ fun SettingsScreen(
         busy = true
         scope.launch {
             try {
-                val count = withContext(Dispatchers.IO) {
-                    val events = repository.queryAllEventsForExport()
-                    val text = Ics.generate(events)
+                // 先查全再写文件：查询失败抛异常，不拿空文件覆盖旧导出还报成功。
+                val result = withContext(Dispatchers.IO) {
+                    val exported = repository.queryAllEventsForExportResult()
+                    val text = Ics.generate(exported.events)
                     val output = context.contentResolver.openOutputStream(uri)
                         ?: throw IOException("无法打开文件")
                     output.use { it.write(text.toByteArray(Charsets.UTF_8)) }
-                    events.size
+                    exported
                 }
-                Toast.makeText(context, "已导出 $count 条事件", Toast.LENGTH_LONG).show()
+                Toast.makeText(
+                    context,
+                    "已导出 ${result.events.size} 条事件" +
+                        if (result.truncated) "（超过上限，导出不完整）" else "",
+                    Toast.LENGTH_LONG,
+                ).show()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -517,8 +526,24 @@ fun SettingsScreen(
         scope.launch {
             try {
                 withContext(Dispatchers.IO) {
+                    val specialRepository = SpecialDayRepository(context)
+                    // 覆盖前：留一份旧数据备份文件，并取消旧条目闹钟，
+                    // 防 id 复用时旧稍后提醒误发到新条目。
+                    val oldDays = specialRepository.load()
+                    runCatching {
+                        val backupFile = java.io.File(
+                            context.filesDir,
+                            "backup-before-restore.txt",
+                        )
+                        backupFile.writeText(
+                            Backup.encode(SettingsStore.current(context), oldDays),
+                        )
+                    }
+                    SpecialDayReminder.cancelAll(context, oldDays)
                     SettingsStore.update(context) { content.settings }
-                    SpecialDayRepository(context).save(content.specialDays)
+                    if (!specialRepository.replaceAll(content.specialDays)) {
+                        throw IOException("恢复落盘失败")
+                    }
                     SpecialDayReminder.rescheduleAll(context)
                 }
                 Toast.makeText(
@@ -691,6 +716,44 @@ fun SettingsScreen(
                         checked = settings.reminderVibrate,
                         onCheckedChange = {
                             update { s -> s.copy(reminderVibrate = it) }
+                        },
+                    )
+                    SwitchRow(
+                        label = "日程提醒通知",
+                        description = "系统日程到提醒时刻由本应用发通知；" +
+                            "若其他日历应用也在提醒，可关掉避免重复",
+                        checked = settings.eventRemindersEnabled,
+                        onCheckedChange = {
+                            update { s -> s.copy(eventRemindersEnabled = it) }
+                        },
+                    )
+                    val exactAlarmGranted = remember(settings) {
+                        context.getSystemService(android.app.AlarmManager::class.java)
+                            ?.canScheduleExactAlarms() == true
+                    }
+                    OptionRow(
+                        label = "精确闹钟",
+                        value = if (exactAlarmGranted) "已授权" else "未授权，点此开启",
+                        onClick = {
+                            if (!exactAlarmGranted) {
+                                runCatching {
+                                    context.startActivity(
+                                        android.content.Intent(
+                                            android.provider.Settings
+                                                .ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                                            android.net.Uri.parse(
+                                                "package:" + context.packageName,
+                                            ),
+                                        ),
+                                    )
+                                }.onFailure {
+                                    Toast.makeText(
+                                        context,
+                                        "无法打开系统设置，请到应用设置中开启精确闹钟",
+                                        Toast.LENGTH_LONG,
+                                    ).show()
+                                }
+                            }
                         },
                     )
                 }
@@ -1001,6 +1064,15 @@ fun SettingsScreen(
                     "…其余 ${events.size - 20} 条一并导入",
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            val icsWarnings = events.flatMap { it.warnings }.distinct()
+            for (warning in icsWarnings.take(5)) {
+                Text(
+                    warning,
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(top = 4.dp),
                 )
             }
             SheetActionRow(

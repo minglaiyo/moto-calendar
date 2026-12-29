@@ -3,6 +3,10 @@ package io.github.minglaiyo.calendar.ui
 import android.Manifest
 import android.app.Application
 import android.content.pm.PackageManager
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
+import android.provider.CalendarContract
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -23,6 +27,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -47,9 +52,9 @@ data class HomeUiState(
     /** 月格圆点日期集合（IO 线程预计算，月格不再查 map）。 */
     val eventDates: Set<LocalDate> = emptySet(),
     val specialDates: Set<LocalDate> = emptySet(),
-) {
-    val today: LocalDate get() = LocalDate.now()
-}
+    /** 今天（入状态，跨午夜/回前台时更新，界面高亮随之刷新）。 */
+    val today: LocalDate = LocalDate.now(),
+)
 
 /**
  * 主界面状态：选中日 / 可见月 / 折叠周条 / 事件表。
@@ -86,6 +91,22 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     /** 生日表已覆盖的窗口；refresh() 时窗口已被覆盖就不重读生日表。 */
     private var specialsLoadedFrom: LocalDate? = null
     private var specialsLoadedTo: LocalDate? = null
+    private var observerJob: Job? = null
+
+    /**
+     * 外部变化观察：账号同步、其他应用改日程、可见性被改时，
+     * CalendarProvider 通知 CONTENT_URI，防抖后全量刷新，
+     * 不必等用户手动切页或重启应用。
+     */
+    private val calendarObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) {
+            observerJob?.cancel()
+            observerJob = viewModelScope.launch {
+                delay(500)
+                refresh()
+            }
+        }
+    }
 
     private val _uiState = MutableStateFlow(
         HomeUiState(
@@ -103,7 +124,61 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
 
     init {
+        try {
+            getApplication<Application>().contentResolver.registerContentObserver(
+                CalendarContract.CONTENT_URI,
+                true,
+                calendarObserver,
+            )
+        } catch (_: SecurityException) {
+            // 无权限时个别 ROM 拒绝注册；授权后 onResume 刷新兜底。
+        }
         refresh()
+    }
+
+    override fun onCleared() {
+        try {
+            getApplication<Application>().contentResolver
+                .unregisterContentObserver(calendarObserver)
+        } catch (_: Exception) {
+            // 注销失败无副作用，进程回收时系统会清理。
+        }
+        super.onCleared()
+    }
+
+    /**
+     * 回到前台时调用：重查权限（可能在系统设置里刚授权/撤销）、
+     * 更新 today（跨午夜），并刷新事件与特殊日。
+     */
+    fun onResume() {
+        val application = getApplication<Application>()
+        val read = ContextCompat.checkSelfPermission(
+            application,
+            Manifest.permission.READ_CALENDAR,
+        ) == PackageManager.PERMISSION_GRANTED
+        val write = ContextCompat.checkSelfPermission(
+            application,
+            Manifest.permission.WRITE_CALENDAR,
+        ) == PackageManager.PERMISSION_GRANTED
+        _uiState.update {
+            it.copy(
+                permissionGranted = read,
+                writeGranted = write,
+                today = LocalDate.now(),
+            )
+        }
+        refresh()
+        refreshSpecials()
+    }
+
+    /** 数据整表变更后（恢复备份/导入）强制刷新事件与特殊日，不走窗口覆盖跳过。 */
+    fun forceRefreshAll() {
+        loadedFrom = null
+        loadedTo = null
+        specialsLoadedFrom = null
+        specialsLoadedTo = null
+        refresh()
+        refreshSpecials()
     }
 
     fun onPermissionResult(readGranted: Boolean, writeGranted: Boolean) {

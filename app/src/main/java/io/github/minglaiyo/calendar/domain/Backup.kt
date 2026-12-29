@@ -28,6 +28,7 @@ object Backup {
             s.specialRemindDaysBefore.toString(),
             s.specialRemindMinuteOfDay.toString(),
             flag(s.reminderVibrate),
+            flag(s.eventRemindersEnabled),
         ).joinToString("|")
         return buildString {
             appendLine(HEADER)
@@ -38,37 +39,56 @@ object Backup {
         }
     }
 
+    /**
+     * 严格解析：任一字段/行非法或文件截断都返回 null，不用默认值兜底，
+     * 避免坏文件悄悄覆盖现有设置与特殊日。
+     * settings 行兼容旧 11 段（无 eventRemindersEnabled，按默认 true）
+     * 与新 12 段；枚举须为合法名、flag 只认 0/1、
+     * defaultReminderMinutes 须在可选档位内、提前天数 0..30、
+     * 提醒时刻 0..1439；special-days 每行走 [SpecialDays.decodeStrict]。
+     * encode 恒以换行结尾且 special-days 段至少一行（空表为空行），
+     * 缺了视为截断拒绝。
+     */
     fun decode(text: String): Content? {
-        val lines = text.lineSequence().toList()
-        if (lines.firstOrNull()?.trim() != HEADER) return null
-        val settingsLine = lines.getOrNull(1) ?: return null
-        if (lines.getOrNull(2)?.trim() != "special-days") return null
-        val parts = settingsLine.split("|")
-        if (parts.size != 11 || parts[0] != "settings") return null
-        val defaults = AppSettings()
-        fun flag(index: Int, fallback: Boolean): Boolean = when (parts[index]) {
+        if (!text.endsWith("\n")) return null
+        val lines = text.removePrefix("\uFEFF").lineSequence().toList()
+        if (lines.size < 4) return null
+        if (lines[0].trim() != HEADER) return null
+        if (lines[2].trim() != "special-days") return null
+        val parts = lines[1].split("|")
+        if (parts.size !in 11..12 || parts[0] != "settings") return null
+        fun flag(index: Int): Boolean? = when (parts[index]) {
             "1" -> true
             "0" -> false
-            else -> fallback
+            else -> null
         }
+        fun strictInt(index: Int): Int? =
+            if (Regex("-?\\d+").matches(parts[index])) parts[index].toIntOrNull() else null
         val settings = AppSettings(
             nightMode = NightMode.entries.firstOrNull { it.name == parts[1] }
-                ?: defaults.nightMode,
-            showLunar = flag(2, defaults.showLunar),
-            showAlmanac = flag(3, defaults.showAlmanac),
-            showFestival = flag(4, defaults.showFestival),
-            showWeekNumber = flag(5, defaults.showWeekNumber),
+                ?: return null,
+            showLunar = flag(2) ?: return null,
+            showAlmanac = flag(3) ?: return null,
+            showFestival = flag(4) ?: return null,
+            showWeekNumber = flag(5) ?: return null,
             firstDayOfWeek = DayOfWeek.entries.firstOrNull { it.name == parts[6] }
-                ?: defaults.firstDayOfWeek,
-            defaultReminderMinutes = parts[7].toIntOrNull()
-                ?: defaults.defaultReminderMinutes,
-            specialRemindDaysBefore = parts[8].toIntOrNull()
-                ?: defaults.specialRemindDaysBefore,
-            specialRemindMinuteOfDay = parts[9].toIntOrNull()
-                ?: defaults.specialRemindMinuteOfDay,
-            reminderVibrate = flag(10, defaults.reminderVibrate),
-        ).sanitized()
+                ?: return null,
+            defaultReminderMinutes = strictInt(7)
+                ?.takeIf { it in AppSettings.REMINDER_OPTIONS }
+                ?: return null,
+            specialRemindDaysBefore = strictInt(8)?.takeIf { it in 0..30 }
+                ?: return null,
+            specialRemindMinuteOfDay = strictInt(9)?.takeIf { it in 0..1439 }
+                ?: return null,
+            reminderVibrate = flag(10) ?: return null,
+            eventRemindersEnabled = if (parts.size == 12) {
+                flag(11) ?: return null
+            } else {
+                true
+            },
+        )
         val daysText = lines.drop(3).joinToString("\n")
-        return Content(settings, SpecialDays.decode(daysText))
+        val specialDays = SpecialDays.decodeStrict(daysText) ?: return null
+        return Content(settings, specialDays)
     }
 }

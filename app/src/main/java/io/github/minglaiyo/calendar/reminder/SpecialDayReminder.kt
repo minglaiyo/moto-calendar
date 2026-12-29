@@ -20,6 +20,7 @@ import io.github.minglaiyo.calendar.data.SpecialDayRepository
 import io.github.minglaiyo.calendar.domain.SpecialDay
 import io.github.minglaiyo.calendar.domain.SpecialDays
 import io.github.minglaiyo.calendar.lunar.LunarCalendar
+import io.github.minglaiyo.calendar.widget.WidgetUpdater
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -77,19 +78,35 @@ object SpecialDayReminder {
         val triggerMillis = triggerAt.atZone(ZoneId.systemDefault())
             .toInstant()
             .toEpochMilli()
+        setAlarm(alarmManager, triggerMillis, pendingIntent)
+    }
+
+    /**
+     * 排闹钟：有精确闹钟权限走 exact，否则退化为 inexact（可能延迟几分钟）。
+     * 权限在检查与排程之间被撤销时 exact 会抛 SecurityException，同样退 inexact。
+     */
+    internal fun setAlarm(
+        alarmManager: AlarmManager,
+        triggerMillis: Long,
+        pendingIntent: PendingIntent,
+    ) {
         if (alarmManager.canScheduleExactAlarms()) {
-            alarmManager.setExactAndAllowWhileIdle(
-                AlarmManager.RTC_WAKEUP,
-                triggerMillis,
-                pendingIntent,
-            )
-        } else {
-            alarmManager.setAndAllowWhileIdle(
-                AlarmManager.RTC_WAKEUP,
-                triggerMillis,
-                pendingIntent,
-            )
+            try {
+                alarmManager.setExactAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    triggerMillis,
+                    pendingIntent,
+                )
+                return
+            } catch (_: SecurityException) {
+                // 落到下面的 inexact 兜底。
+            }
         }
+        alarmManager.setAndAllowWhileIdle(
+            AlarmManager.RTC_WAKEUP,
+            triggerMillis,
+            pendingIntent,
+        )
     }
 
     fun cancel(context: Context, id: Long) {
@@ -101,25 +118,21 @@ object SpecialDayReminder {
         NotificationManagerCompat.from(appContext).cancel(id.toInt())
     }
 
+    /**
+     * 批量取消一批条目的闹钟（含待发的稍后提醒与已发通知）。
+     * 恢复备份前先对旧列表调用，再 replaceAll + rescheduleAll，
+     * 避免已不在新列表里的旧条目闹钟残留误报。
+     */
+    fun cancelAll(context: Context, days: List<SpecialDay>) {
+        for (day in days) cancel(context, day.id)
+    }
+
     /** 排 10 分钟后重发同一条通知的一次性闹钟（稍后提醒）。 */
     internal fun scheduleSnooze(context: Context, id: Long) {
         val appContext = context.applicationContext
         val alarmManager = appContext.getSystemService(AlarmManager::class.java) ?: return
         val triggerMillis = System.currentTimeMillis() + SNOOZE_MINUTES * 60_000L
-        val pendingIntent = snoozeFirePendingIntent(appContext, id)
-        if (alarmManager.canScheduleExactAlarms()) {
-            alarmManager.setExactAndAllowWhileIdle(
-                AlarmManager.RTC_WAKEUP,
-                triggerMillis,
-                pendingIntent,
-            )
-        } else {
-            alarmManager.setAndAllowWhileIdle(
-                AlarmManager.RTC_WAKEUP,
-                triggerMillis,
-                pendingIntent,
-            )
-        }
+        setAlarm(alarmManager, triggerMillis, snoozeFirePendingIntent(appContext, id))
     }
 
     /** 撤掉某条已发出的通知（点「稍后 10 分钟」时先撤，10 分钟后再发）。 */
@@ -289,11 +302,25 @@ class SpecialDayReceiver : BroadcastReceiver() {
     }
 }
 
-/** 开机后闹钟全丢，重排全部。 */
+/**
+ * 系统状态变化后重排全部特殊日闹钟并刷新小部件：
+ * 开机（闹钟全丢）、改系统时间、改时区（触发时刻的墙钟含义变了）、
+ * 应用更新（闹钟可能被清）、精确闹钟权限变化（exact/inexact 档位变了）。
+ * 这些广播只能 exported=true 接收，见 Manifest。
+ */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
-            SpecialDayReminder.rescheduleAll(context)
+        when (intent.action) {
+            Intent.ACTION_BOOT_COMPLETED,
+            Intent.ACTION_TIME_CHANGED,
+            Intent.ACTION_TIMEZONE_CHANGED,
+            Intent.ACTION_MY_PACKAGE_REPLACED,
+            AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED,
+            -> {
+                // 后台广播里不崩：重排/刷新失败等下次打开应用再补。
+                runCatching { SpecialDayReminder.rescheduleAll(context) }
+                runCatching { WidgetUpdater.refreshAll(context) }
+            }
         }
     }
 }

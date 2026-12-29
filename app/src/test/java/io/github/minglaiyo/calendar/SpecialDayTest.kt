@@ -339,4 +339,94 @@ class SpecialDayTest {
         // 损坏行跳过，不拖垮整表。
         assertEquals(1, SpecialDays.decode("garbage\n" + SpecialDays.encode(days.take(1))).size)
     }
+
+    /** 把一条 encode 结果的第 [index] 字段换成 [value]。 */
+    private fun withField(day: SpecialDay, index: Int, value: String): String {
+        val parts = SpecialDays.encode(listOf(day)).split("|").toMutableList()
+        parts[index] = value
+        return parts.joinToString("|")
+    }
+
+    @Test
+    fun decodeStrictAcceptsValidAndLegacy() {
+        val days = listOf(birthday(), reminder().copy(id = 3))
+        assertEquals(days, SpecialDays.decodeStrict(SpecialDays.encode(days)))
+        assertEquals(emptyList<SpecialDay>(), SpecialDays.decodeStrict(""))
+        // 末尾换行容忍；2 月 29 日（平年起始年）合法。
+        assertEquals(
+            days,
+            SpecialDays.decodeStrict(SpecialDays.encode(days) + "\n"),
+        )
+        assertEquals(
+            1,
+            SpecialDays.decodeStrict(
+                SpecialDays.encode(listOf(birthday(month = 2, day = 29))),
+            )?.size,
+        )
+        // 旧 EXTENDED 农历年归一化后在范围内，不拒。
+        val legacy = SpecialDays.encode(listOf(birthday(lunarYear = 1990)))
+            .removeSuffix("|1990") + "|4627"
+        assertEquals(1990, SpecialDays.decodeStrict(legacy)?.get(0)?.lunarYear)
+    }
+
+    @Test
+    fun decodeStrictRejectsAnyBadField() {
+        val day = birthday()
+        // 字段序：0 id,1 kind,2 name,3 basis,4 year,5 month,6 day,
+        // 7 lunarMonth,8 lunarDay,9 lunarLeap,10 daysBefore,
+        // 11 minuteOfDay,12 note,13 lunarYear。
+        val badRows = listOf(
+            withField(day, 0, "0"),
+            withField(day, 0, "-1"),
+            withField(day, 0, "abc"),
+            withField(day, 1, "PARTY"),
+            withField(day, 2, ""),
+            withField(day, 2, "坏%ZZ名"),
+            withField(day, 3, "SOLARISH"),
+            withField(day, 4, "1700"),
+            withField(day, 4, "2201"),
+            withField(day, 4, "abc"),
+            withField(day, 5, "0"),
+            withField(day, 5, "13"),
+            withField(day, 6, "0"),
+            withField(day, 6, "32"),
+            withField(day.copy(month = 4), 6, "31"),
+            withField(day, 7, "13"),
+            withField(day, 8, "0"),
+            withField(day, 8, "31"),
+            withField(day, 9, "2"),
+            withField(day, 10, "-1"),
+            withField(day, 10, "31"),
+            withField(day, 11, "-1"),
+            withField(day, 11, "1440"),
+            withField(day, 13, "9999"),
+            // 一次性条目缺目标年。
+            withField(reminder(), 4, ""),
+            // 截断：少一字段。
+            SpecialDays.encode(listOf(day)).split("|").dropLast(1)
+                .joinToString("|"),
+        )
+        for (row in badRows) {
+            assertNull("应拒绝坏行：${row}", SpecialDays.decodeStrict(row))
+        }
+        // 一好一坏、行间空行、id 重复都整表拒。
+        val good = SpecialDays.encode(listOf(day))
+        assertNull(SpecialDays.decodeStrict(good + "\n" + withField(day, 5, "13")))
+        assertNull(SpecialDays.decodeStrict(good + "\n\n" + good.replaceFirst("1|", "2|")))
+        assertNull(SpecialDays.decodeStrict(good + "\n" + good))
+    }
+
+    @Test
+    fun decodeDropsOutOfRangeRowsButKeepsGood() {
+        val good = birthday()
+        val text = listOf(
+            withField(good.copy(id = 2), 5, "13"),
+            SpecialDays.encode(listOf(good)),
+            withField(good.copy(id = 3), 11, "9999"),
+            withField(good.copy(id = 4), 10, "99"),
+            "garbage",
+        ).joinToString("\n")
+        // 越界行丢弃不进推算，合法行保留。
+        assertEquals(listOf(good), SpecialDays.decode(text))
+    }
 }

@@ -34,6 +34,8 @@ data class AppSettings(
     val specialRemindMinuteOfDay: Int = 9 * 60,
     /** 生日/纪念/倒计时/独立提醒通知是否振动。 */
     val reminderVibrate: Boolean = true,
+    /** 系统日程提醒是否由本应用发通知（关掉可避免与其他日历应用重复提醒）。 */
+    val eventRemindersEnabled: Boolean = true,
 ) {
     fun sanitized(): AppSettings = copy(
         defaultReminderMinutes = if (defaultReminderMinutes in REMINDER_OPTIONS) {

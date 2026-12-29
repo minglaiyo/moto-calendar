@@ -166,17 +166,85 @@ class CalendarRepository(private val context: Context) {
             ContentUris.appendId(builder, endMillis)
         }.build()
 
-        val projection = arrayOf(
+        // 隐藏日历（VISIBLE=0）的事件不展示；查不到隐藏集（无权限/ROM 不给）
+        // 时为空集，保持不过滤的原行为。
+        val hiddenCalendarIds = queryHiddenCalendarIds()
+
+        val fullProjection = arrayOf(
             CalendarContract.Instances.EVENT_ID,
             CalendarContract.Instances.TITLE,
             CalendarContract.Instances.BEGIN,
             CalendarContract.Instances.END,
             CalendarContract.Instances.ALL_DAY,
+            CalendarContract.Instances.CALENDAR_ID,
             CalendarContract.Instances.EVENT_LOCATION,
+            CalendarContract.Instances.DISPLAY_COLOR,
             CalendarContract.Instances.EVENT_COLOR,
             CalendarContract.Instances.DESCRIPTION,
         )
+        // 个别 ROM 的 Provider 不认某些列会整表抛 IllegalArgumentException：
+        // 退到最小列集再查一次，颜色/地点/备注/隐藏过滤降级，事件本身不丢。
+        return queryInstances(uri, fullProjection, hiddenCalendarIds)
+            ?: queryInstances(
+                uri,
+                arrayOf(
+                    CalendarContract.Instances.EVENT_ID,
+                    CalendarContract.Instances.TITLE,
+                    CalendarContract.Instances.BEGIN,
+                    CalendarContract.Instances.END,
+                    CalendarContract.Instances.ALL_DAY,
+                ),
+                emptySet(),
+            )
+            ?: emptyList()
+    }
 
+    /** 隐藏日历 id 集（Calendars.VISIBLE=0）；查询失败返回空集（不过滤）。 */
+    private fun queryHiddenCalendarIds(): Set<Long> {
+        if (ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_CALENDAR,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) return emptySet()
+        val ids = mutableSetOf<Long>()
+        try {
+            context.contentResolver.query(
+                CalendarContract.Calendars.CONTENT_URI,
+                arrayOf(CalendarContract.Calendars._ID),
+                "${CalendarContract.Calendars.VISIBLE} = 0",
+                null,
+                null,
+            )?.use { cursor ->
+                val idIndex = cursor.getColumnIndex(CalendarContract.Calendars._ID)
+                if (idIndex < 0) return emptySet()
+                while (cursor.moveToNext()) {
+                    if (!cursor.isNull(idIndex)) ids += cursor.getLong(idIndex)
+                }
+            }
+        } catch (_: SecurityException) {
+            return emptySet()
+        } catch (_: IllegalArgumentException) {
+            return emptySet()
+        }
+        return ids
+    }
+
+    /**
+     * 按给定列集查 Instances；列不被 Provider 接受时返回 null 供上层降级重试，
+     * 无权限返回空列表（不重试）。可选列缺失逐列降级为 null。
+     * 颜色优先 DISPLAY_COLOR（事件色与日历色合成后的展示色），
+     * 缺失/为 0 时退 EVENT_COLOR。
+     */
+    private fun queryInstances(
+        uri: android.net.Uri,
+        projection: Array<String>,
+        hiddenCalendarIds: Set<Long>,
+    ): List<CalendarEvent>? {
+        if (ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_CALENDAR,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) return emptyList()
         val events = mutableListOf<CalendarEvent>()
         try {
             context.contentResolver.query(
@@ -191,15 +259,30 @@ class CalendarRepository(private val context: Context) {
                 val beginIndex = cursor.getColumnIndexOrThrow(CalendarContract.Instances.BEGIN)
                 val endIndex = cursor.getColumnIndexOrThrow(CalendarContract.Instances.END)
                 val allDayIndex = cursor.getColumnIndexOrThrow(CalendarContract.Instances.ALL_DAY)
-                // 地点/颜色是可选列：个别 ROM 的 Provider 不返回时降级为 null，
-                // 不要因为一列缺失把整表事件丢掉。
+                val calendarIdIndex =
+                    cursor.getColumnIndex(CalendarContract.Instances.CALENDAR_ID)
                 val locationIndex =
                     cursor.getColumnIndex(CalendarContract.Instances.EVENT_LOCATION)
-                val colorIndex =
+                val displayColorIndex =
+                    cursor.getColumnIndex(CalendarContract.Instances.DISPLAY_COLOR)
+                val eventColorIndex =
                     cursor.getColumnIndex(CalendarContract.Instances.EVENT_COLOR)
                 val descriptionIndex =
                     cursor.getColumnIndex(CalendarContract.Instances.DESCRIPTION)
+                fun colorOrNull(index: Int): Int? =
+                    if (index >= 0 && !cursor.isNull(index)) {
+                        // 未设颜色时不少 Provider 回 0 而不是 NULL，
+                        // 0 是全透明色，直接用会让圆点/色条隐形。
+                        cursor.getInt(index).takeIf { it != 0 }
+                    } else {
+                        null
+                    }
                 while (cursor.moveToNext()) {
+                    if (calendarIdIndex >= 0 && !cursor.isNull(calendarIdIndex) &&
+                        cursor.getLong(calendarIdIndex) in hiddenCalendarIds
+                    ) {
+                        continue
+                    }
                     events += CalendarEvent(
                         eventId = cursor.getLong(idIndex),
                         title = cursor.getString(titleIndex)?.takeIf { it.isNotBlank() }
@@ -212,26 +295,20 @@ class CalendarRepository(private val context: Context) {
                         } else {
                             null
                         },
-                        // 未设事件颜色时不少 Provider 回 0 而不是 NULL，
-                        // 0 是全透明色，直接用会让圆点/色条隐形。
                         description = if (descriptionIndex >= 0) {
                             cursor.getString(descriptionIndex)?.takeIf { it.isNotBlank() }
                         } else {
                             null
                         },
-                        color = if (colorIndex >= 0 && !cursor.isNull(colorIndex)) {
-                            cursor.getInt(colorIndex).takeIf { it != 0 }
-                        } else {
-                            null
-                        },
+                        color = colorOrNull(displayColorIndex)
+                            ?: colorOrNull(eventColorIndex),
                     )
                 }
             }
         } catch (_: SecurityException) {
             return emptyList()
         } catch (_: IllegalArgumentException) {
-            // 个别 ROM 的 CalendarProvider 列不全时降级为空，不崩。
-            return emptyList()
+            return null
         }
         return events
     }
@@ -689,16 +766,24 @@ class CalendarRepository(private val context: Context) {
     }
 
 
+    /** 导出结果：事件列表 + 是否因超过上限被截断。 */
+    data class ExportResult(val events: List<IcsEvent>, val truncated: Boolean)
+
     /**
      * 导出用：全部事件原始行（重复系列一条，不展开），转成 [IcsEvent]。
-     * 已删除（DELETED=1）的跳过；上限 5000 条防异常数据把文件撑爆。
+     * 已删除（DELETED=1）的跳过；上限 5000 条防异常数据把文件撑爆，
+     * 超出时 [ExportResult.truncated] 为 true，UI 须提示用户导出不完整。
+     * 例外实例行（ORIGINAL_ID 非空）带 recurrenceIdMillis =
+     * ORIGINAL_INSTANCE_TIME，导出为带 RECURRENCE-ID 的 VEVENT。
+     *
+     * 无权限/查询失败抛异常（不回空列表冒充导出成功），UI 捕获后报失败。
      */
-    fun queryAllEventsForExport(): List<IcsEvent> {
+    fun queryAllEventsForExportResult(): ExportResult {
         if (ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.READ_CALENDAR,
             ) != PackageManager.PERMISSION_GRANTED
-        ) return emptyList()
+        ) throw SecurityException("未授权读取日历，无法导出")
         val projection = arrayOf(
             CalendarContract.Events.UID_2445,
             CalendarContract.Events.TITLE,
@@ -712,81 +797,103 @@ class CalendarRepository(private val context: Context) {
             CalendarContract.Events.RRULE,
             CalendarContract.Events.RDATE,
             CalendarContract.Events.EXDATE,
+            CalendarContract.Events.ORIGINAL_ID,
+            CalendarContract.Events.ORIGINAL_INSTANCE_TIME,
             CalendarContract.Events._ID,
         )
         val events = mutableListOf<IcsEvent>()
-        try {
-            context.contentResolver.query(
-                CalendarContract.Events.CONTENT_URI,
-                projection,
-                "${CalendarContract.Events.DELETED} = 0",
-                null,
-                "${CalendarContract.Events.DTSTART} ASC",
-            )?.use { cursor ->
-                fun stringOrNull(column: String): String? {
-                    val index = cursor.getColumnIndex(column)
-                    return if (index >= 0) cursor.getString(index) else null
-                }
-                fun longOrNull(column: String): Long? {
-                    val index = cursor.getColumnIndex(column)
-                    return if (index >= 0 && !cursor.isNull(index)) {
-                        cursor.getLong(index)
-                    } else {
-                        null
-                    }
-                }
-                while (cursor.moveToNext() && events.size < 5000) {
-                    val startMillis = longOrNull(CalendarContract.Events.DTSTART) ?: continue
-                    val allDay = (longOrNull(CalendarContract.Events.ALL_DAY) ?: 0L) != 0L
-                    val endMillis = longOrNull(CalendarContract.Events.DTEND)
-                        ?: parseDurationMillis(stringOrNull(CalendarContract.Events.DURATION))
-                            ?.let { startMillis + it }
-                        ?: startMillis + if (allDay) 86_400_000L else 3_600_000L
-                    val timeZoneId = stringOrNull(CalendarContract.Events.EVENT_TIMEZONE)
-                    val zone = if (allDay) {
-                        ZoneOffset.UTC
-                    } else {
-                        parseZoneIdOrNull(timeZoneId) ?: ZoneId.systemDefault()
-                    }
-                    val eventId = longOrNull(CalendarContract.Events._ID) ?: 0L
-                    events += IcsEvent(
-                        uid = stringOrNull(CalendarContract.Events.UID_2445)
-                            ?.takeIf { it.isNotBlank() },
-                        title = stringOrNull(CalendarContract.Events.TITLE).orEmpty(),
-                        location = stringOrNull(CalendarContract.Events.EVENT_LOCATION)
-                            .orEmpty(),
-                        description = stringOrNull(CalendarContract.Events.DESCRIPTION)
-                            .orEmpty(),
-                        allDay = allDay,
-                        start = Instant.ofEpochMilli(startMillis).atZone(zone)
-                            .toLocalDateTime(),
-                        end = Instant.ofEpochMilli(endMillis).atZone(zone)
-                            .toLocalDateTime(),
-                        timeZoneId = if (allDay) null else zone.id,
-                        rrule = stringOrNull(CalendarContract.Events.RRULE)
-                            ?.takeIf { it.isNotBlank() },
-                        rdate = stringOrNull(CalendarContract.Events.RDATE)
-                            ?.takeIf { it.isNotBlank() },
-                        exdate = stringOrNull(CalendarContract.Events.EXDATE)
-                            ?.takeIf { it.isNotBlank() },
-                        reminderMinutes = queryReminders(eventId).map { it.minutes },
-                    )
+        var truncated = false
+        val cursor = context.contentResolver.query(
+            CalendarContract.Events.CONTENT_URI,
+            projection,
+            "${CalendarContract.Events.DELETED} = 0",
+            null,
+            "${CalendarContract.Events.DTSTART} ASC",
+        ) ?: throw IllegalStateException("日历查询无结果，无法导出")
+        cursor.use {
+            fun stringOrNull(column: String): String? {
+                val index = cursor.getColumnIndex(column)
+                return if (index >= 0) cursor.getString(index) else null
+            }
+            fun longOrNull(column: String): Long? {
+                val index = cursor.getColumnIndex(column)
+                return if (index >= 0 && !cursor.isNull(index)) {
+                    cursor.getLong(index)
+                } else {
+                    null
                 }
             }
-        } catch (_: SecurityException) {
-            return emptyList()
-        } catch (_: IllegalArgumentException) {
-            return emptyList()
+            while (cursor.moveToNext()) {
+                if (events.size >= EXPORT_LIMIT) {
+                    truncated = true
+                    break
+                }
+                val startMillis = longOrNull(CalendarContract.Events.DTSTART) ?: continue
+                val allDay = (longOrNull(CalendarContract.Events.ALL_DAY) ?: 0L) != 0L
+                val endMillis = longOrNull(CalendarContract.Events.DTEND)
+                    ?: parseDurationMillis(stringOrNull(CalendarContract.Events.DURATION))
+                        ?.let { startMillis + it }
+                    ?: startMillis + if (allDay) 86_400_000L else 3_600_000L
+                val timeZoneId = stringOrNull(CalendarContract.Events.EVENT_TIMEZONE)
+                val zone = if (allDay) {
+                    ZoneOffset.UTC
+                } else {
+                    parseZoneIdOrNull(timeZoneId) ?: ZoneId.systemDefault()
+                }
+                val eventId = longOrNull(CalendarContract.Events._ID) ?: 0L
+                val originalId = longOrNull(CalendarContract.Events.ORIGINAL_ID)
+                events += IcsEvent(
+                    uid = stringOrNull(CalendarContract.Events.UID_2445)
+                        ?.takeIf { it.isNotBlank() },
+                    title = stringOrNull(CalendarContract.Events.TITLE).orEmpty(),
+                    location = stringOrNull(CalendarContract.Events.EVENT_LOCATION)
+                        .orEmpty(),
+                    description = stringOrNull(CalendarContract.Events.DESCRIPTION)
+                        .orEmpty(),
+                    allDay = allDay,
+                    start = Instant.ofEpochMilli(startMillis).atZone(zone)
+                        .toLocalDateTime(),
+                    end = Instant.ofEpochMilli(endMillis).atZone(zone)
+                        .toLocalDateTime(),
+                    timeZoneId = if (allDay) null else zone.id,
+                    rrule = stringOrNull(CalendarContract.Events.RRULE)
+                        ?.takeIf { it.isNotBlank() },
+                    rdate = stringOrNull(CalendarContract.Events.RDATE)
+                        ?.takeIf { it.isNotBlank() },
+                    exdate = stringOrNull(CalendarContract.Events.EXDATE)
+                        ?.takeIf { it.isNotBlank() },
+                    reminderMinutes = queryReminders(eventId).map { it.minutes },
+                    recurrenceIdMillis = if (originalId != null) {
+                        longOrNull(CalendarContract.Events.ORIGINAL_INSTANCE_TIME)
+                    } else {
+                        null
+                    },
+                )
+            }
         }
-        return events
+        return ExportResult(events, truncated)
+    }
+
+    /**
+     * 旧导出入口（兼容保留）：失败回空列表。新调用方请用
+     * [queryAllEventsForExportResult]，能区分失败与截断，不误报成功。
+     */
+    fun queryAllEventsForExport(): List<IcsEvent> = try {
+        queryAllEventsForExportResult().events
+    } catch (_: Exception) {
+        emptyList()
     }
 
     /** 导入结果：成功/跳过（重复）/失败条数。 */
     data class ImportResult(val imported: Int, val skipped: Int, val failed: Int)
 
     /**
-     * 导入 ics 事件到指定日历。按 UID 去重（无 UID 时按标题+开始时刻），
-     * 已存在的跳过，重复导入同一文件不会翻倍。RRULE/RDATE/EXDATE 原样写入。
+     * 导入 ics 事件到指定日历。去重只与目标日历内已有事件比对：
+     * 主事件按 UID 或「标题 trim + 开始 + 结束 + 地点 trim」去重；
+     * 带 RECURRENCE-ID 的例外实例按 Provider 例外机制导入
+     * （ORIGINAL_ID 指向同 UID 主事件 + ORIGINAL_INSTANCE_TIME），
+     * 不被 UID 去重跳过，同例外已存在则跳过；找不到主事件时按普通事件导入。
+     * 重复导入同一文件不会翻倍。RRULE/RDATE/EXDATE 原样写入。
      */
     fun importIcsEvents(events: List<IcsEvent>, calendarId: Long): ImportResult {
         if (ContextCompat.checkSelfPermission(
@@ -794,46 +901,100 @@ class CalendarRepository(private val context: Context) {
                 Manifest.permission.WRITE_CALENDAR,
             ) != PackageManager.PERMISSION_GRANTED
         ) return ImportResult(0, 0, events.size)
+
+        // 目标日历内已有事件的去重/关联索引。
         val existingUids = mutableSetOf<String>()
         val existingKeys = mutableSetOf<String>()
+        // UID -> 主事件（行 id + 开始时刻），例外实例靠它找 ORIGINAL_ID。
+        val masterByUid = mutableMapOf<String, Pair<Long, Long>>()
+        // 已存在的例外：(ORIGINAL_ID, ORIGINAL_INSTANCE_TIME)。
+        val existingExceptions = mutableSetOf<Pair<Long, Long>>()
         try {
-            context.contentResolver.query(
-                CalendarContract.Events.CONTENT_URI,
-                arrayOf(
-                    CalendarContract.Events.UID_2445,
-                    CalendarContract.Events.TITLE,
-                    CalendarContract.Events.DTSTART,
-                ),
-                "${CalendarContract.Events.DELETED} = 0",
-                null,
-                null,
-            )?.use { cursor ->
-                val uidIndex = cursor.getColumnIndex(CalendarContract.Events.UID_2445)
-                val titleIndex = cursor.getColumnIndex(CalendarContract.Events.TITLE)
-                val startIndex = cursor.getColumnIndex(CalendarContract.Events.DTSTART)
-                while (cursor.moveToNext()) {
-                    if (uidIndex >= 0) {
-                        cursor.getString(uidIndex)?.takeIf { it.isNotBlank() }
-                            ?.let { existingUids += it }
-                    }
-                    if (titleIndex >= 0 && startIndex >= 0 && !cursor.isNull(startIndex)) {
-                        existingKeys += "${cursor.getString(titleIndex).orEmpty()}" +
-                            "|${cursor.getLong(startIndex)}"
+            queryExistingForImport(calendarId) { row ->
+                val key = importKey(row.title, row.startMillis, row.endMillis, row.location)
+                existingKeys += key
+                if (row.originalId != null && row.originalInstanceTime != null) {
+                    existingExceptions += row.originalId to row.originalInstanceTime
+                } else {
+                    val uid = row.uid
+                    if (!uid.isNullOrBlank()) {
+                        existingUids += uid
+                        if (uid !in masterByUid) {
+                            masterByUid[uid] = row.id to row.startMillis
+                        }
                     }
                 }
             }
         } catch (_: SecurityException) {
             return ImportResult(0, 0, events.size)
-        } catch (_: IllegalArgumentException) {
-            // 个别 ROM 不给 UID 列时退化为标题+时刻去重，不整表失败。
         }
+        // 个别 ROM 列不全时 queryExistingForImport 已降级重试；
+        // 仍查不到就按无已有事件继续导入（与旧行为一致，不整表失败）。
+
         var imported = 0
         var skipped = 0
         var failed = 0
-        for (event in events) {
+
+        // 先导主事件、后导例外实例：文件里例外排在主事件前面也能找到关联。
+        val ordered = events.filter { it.recurrenceIdMillis == null } +
+            events.filter { it.recurrenceIdMillis != null }
+        for (event in ordered) {
             val draft = event.toDraft(calendarId)
-            val key = "${event.title}|${draft.startMillis()}"
-            if ((event.uid != null && event.uid in existingUids) || key in existingKeys) {
+            val key = importKey(
+                event.title,
+                draft.startMillis(),
+                draft.endMillis(),
+                event.location,
+            )
+            val recurrenceId = event.recurrenceIdMillis
+            val master = if (recurrenceId != null) {
+                event.uid?.let { masterByUid[it] }
+            } else {
+                null
+            }
+            if (recurrenceId != null && master != null) {
+                // 例外实例：同例外已存在跳过；其余不看 UID/内容去重，
+                // 标题时间与主事件相同也可能是只改了备注的例外。
+                if ((master.first to recurrenceId) in existingExceptions) {
+                    skipped++
+                    continue
+                }
+                // 上次找不到主事件时按普通事件导过同一条（同 UID 行的
+                // 开始时刻就是例外的新时刻且内容键相同）：视为已导入，
+                // 不再补一条例外行造成重复展示。
+                if (master.second == draft.startMillis() && key in existingKeys) {
+                    skipped++
+                    continue
+                }
+                // 例外行本身不带重复规则，DTEND 必须落值。
+                val exceptionDraft = draft.copy(repeat = RepeatState())
+                val values = exceptionDraft.toContentValues(calendarId)
+                event.uid?.let { values.put(CalendarContract.Events.UID_2445, it) }
+                values.put(CalendarContract.Events.ORIGINAL_ID, master.first)
+                values.put(
+                    CalendarContract.Events.ORIGINAL_INSTANCE_TIME,
+                    recurrenceId,
+                )
+                values.put(
+                    CalendarContract.Events.ORIGINAL_ALL_DAY,
+                    if (event.allDay) 1 else 0,
+                )
+                val id = tryInsert(values, exceptionDraft.reminders)
+                if (id == null) {
+                    failed++
+                } else {
+                    imported++
+                    existingExceptions += master.first to recurrenceId
+                    existingKeys += key
+                }
+                continue
+            }
+            // 普通事件（含找不到主事件的例外实例）：UID 或内容键重复则跳过。
+            // 孤儿例外不按 UID 跳过——UID 属于别处的主系列，
+            // 只靠内容键防重复导入。
+            val uidDuplicate = recurrenceId == null &&
+                event.uid != null && event.uid in existingUids
+            if (uidDuplicate || key in existingKeys) {
                 skipped++
                 continue
             }
@@ -841,22 +1002,162 @@ class CalendarRepository(private val context: Context) {
             event.uid?.let { values.put(CalendarContract.Events.UID_2445, it) }
             event.rdate?.let { values.put(CalendarContract.Events.RDATE, it) }
             event.exdate?.let { values.put(CalendarContract.Events.EXDATE, it) }
-            val id = try {
-                insertEvent(values, draft.reminders)
-            } catch (_: SecurityException) {
-                null
-            } catch (_: IllegalArgumentException) {
-                null
-            }
+            val id = tryInsert(values, draft.reminders)
             if (id == null) {
                 failed++
             } else {
                 imported++
-                event.uid?.let { existingUids += it }
                 existingKeys += key
+                val uid = event.uid
+                if (!uid.isNullOrBlank()) {
+                    existingUids += uid
+                    // 孤儿例外导成的普通行不登记为主事件，
+                    // 免得同批后续例外错挂到它身上。
+                    if (recurrenceId == null && uid !in masterByUid) {
+                        masterByUid[uid] = id to draft.startMillis()
+                    }
+                }
             }
         }
         return ImportResult(imported, skipped, failed)
+    }
+
+    /** 导入去重内容键：标题/地点 trim 后与起止时刻组合。 */
+    private fun importKey(
+        title: String,
+        startMillis: Long,
+        endMillis: Long,
+        location: String?,
+    ): String = listOf(
+        title.trim(),
+        startMillis.toString(),
+        endMillis.toString(),
+        location.orEmpty().trim(),
+    ).joinToString("\u0000")
+
+    private fun tryInsert(
+        values: ContentValues,
+        reminders: List<EventReminder>,
+    ): Long? = try {
+        insertEvent(values, reminders)
+    } catch (_: SecurityException) {
+        null
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+
+    /** 目标日历内一行已有事件（导入去重/例外关联用）。 */
+    private data class ExistingRow(
+        val id: Long,
+        val uid: String?,
+        val title: String,
+        val startMillis: Long,
+        val endMillis: Long,
+        val location: String?,
+        val originalId: Long?,
+        val originalInstanceTime: Long?,
+    )
+
+    /**
+     * 逐行回调目标日历内未删除事件。完整列集被 ROM 拒绝时退最小列集重试
+     * （例外关联降级为内容去重）；两次都失败则静默无行。
+     * SecurityException 上抛，由调用方整表报失败。
+     */
+    private fun queryExistingForImport(
+        calendarId: Long,
+        onRow: (ExistingRow) -> Unit,
+    ) {
+        if (ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_CALENDAR,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) throw SecurityException("未授权读取日历，无法导入去重")
+        val fullProjection = arrayOf(
+            CalendarContract.Events._ID,
+            CalendarContract.Events.UID_2445,
+            CalendarContract.Events.TITLE,
+            CalendarContract.Events.DTSTART,
+            CalendarContract.Events.DTEND,
+            CalendarContract.Events.DURATION,
+            CalendarContract.Events.EVENT_LOCATION,
+            CalendarContract.Events.ALL_DAY,
+            CalendarContract.Events.ORIGINAL_ID,
+            CalendarContract.Events.ORIGINAL_INSTANCE_TIME,
+        )
+        val basicProjection = arrayOf(
+            CalendarContract.Events._ID,
+            CalendarContract.Events.UID_2445,
+            CalendarContract.Events.TITLE,
+            CalendarContract.Events.DTSTART,
+            CalendarContract.Events.DTEND,
+            CalendarContract.Events.EVENT_LOCATION,
+        )
+        for (projection in listOf(fullProjection, basicProjection)) {
+            try {
+                context.contentResolver.query(
+                    CalendarContract.Events.CONTENT_URI,
+                    projection,
+                    "${CalendarContract.Events.CALENDAR_ID} = ? AND " +
+                        "${CalendarContract.Events.DELETED} = 0",
+                    arrayOf(calendarId.toString()),
+                    null,
+                )?.use { cursor ->
+                    fun stringOrNull(column: String): String? {
+                        val index = cursor.getColumnIndex(column)
+                        return if (index >= 0) cursor.getString(index) else null
+                    }
+                    fun longOrNull(column: String): Long? {
+                        val index = cursor.getColumnIndex(column)
+                        return if (index >= 0 && !cursor.isNull(index)) {
+                            cursor.getLong(index)
+                        } else {
+                            null
+                        }
+                    }
+                    while (cursor.moveToNext()) {
+                        val startMillis =
+                            longOrNull(CalendarContract.Events.DTSTART) ?: continue
+                        val allDay =
+                            (longOrNull(CalendarContract.Events.ALL_DAY) ?: 0L) != 0L
+                        val endMillis = longOrNull(CalendarContract.Events.DTEND)
+                            ?: parseDurationMillis(
+                                stringOrNull(CalendarContract.Events.DURATION),
+                            )?.let { startMillis + it }
+                            ?: startMillis + if (allDay) 86_400_000L else 3_600_000L
+                        onRow(
+                            ExistingRow(
+                                id = longOrNull(CalendarContract.Events._ID) ?: 0L,
+                                uid = stringOrNull(CalendarContract.Events.UID_2445)
+                                    ?.takeIf { it.isNotBlank() },
+                                title = stringOrNull(CalendarContract.Events.TITLE)
+                                    .orEmpty(),
+                                startMillis = startMillis,
+                                endMillis = endMillis,
+                                location = stringOrNull(
+                                    CalendarContract.Events.EVENT_LOCATION,
+                                ),
+                                originalId = longOrNull(
+                                    CalendarContract.Events.ORIGINAL_ID,
+                                ),
+                                originalInstanceTime = longOrNull(
+                                    CalendarContract.Events.ORIGINAL_INSTANCE_TIME,
+                                ),
+                            ),
+                        )
+                    }
+                }
+                return
+            } catch (_: IllegalArgumentException) {
+                // 换最小列集重试；已回调的行可能重复登记，
+                // 去重索引是集合/先到先得，重复登记无害。
+                continue
+            }
+        }
+    }
+
+    private companion object {
+        /** 导出条数上限，超出截断并在 ExportResult 里标记。 */
+        const val EXPORT_LIMIT = 5000
     }
 
     private fun IcsEvent.toDraft(calendarId: Long): EventDraft {

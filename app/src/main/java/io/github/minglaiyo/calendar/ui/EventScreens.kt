@@ -922,7 +922,8 @@ fun EventEditorScreen(
                         )
                         Switch(
                             checked = draft.allDay,
-                            enabled = editable,
+                            // 复杂重复系列连同时间一起锁定，防例外实例错位。
+                            enabled = editable && !draft.recurrenceLocked,
                             onCheckedChange = { allDay ->
                                 draft = if (allDay) {
                                     val endDate = if (
@@ -965,7 +966,7 @@ fun EventEditorScreen(
                         },
                         onDateClick = { dialog = EditorDialog.START_DATE },
                         onTimeClick = { dialog = EditorDialog.START_TIME },
-                        enabled = editable,
+                        enabled = editable && !draft.recurrenceLocked,
                     )
                     DateTimeRow(
                         label = "结束",
@@ -977,7 +978,7 @@ fun EventEditorScreen(
                         },
                         onDateClick = { dialog = EditorDialog.END_DATE },
                         onTimeClick = { dialog = EditorDialog.END_TIME },
-                        enabled = editable,
+                        enabled = editable && !draft.recurrenceLocked,
                     )
                     // 时区可选择（原版编辑页时区行）；全天事件固定 UTC，不显示也不改。
                     // draft.timeZoneId 为 null 表示跟随系统时区。
@@ -986,7 +987,7 @@ fun EventEditorScreen(
                         ClickRow(
                             "时区",
                             draft.timeZoneId ?: "${systemZoneId}（系统时区）",
-                            enabled = editable,
+                            enabled = editable && !draft.recurrenceLocked,
                         ) { dialog = EditorDialog.TIME_ZONE }
                     }
                     if (validationError != null && draft.calendarId != null) {
@@ -1002,7 +1003,7 @@ fun EventEditorScreen(
                 SectionCard {
                     if (draft.recurrenceLocked) {
                         // RDATE/EXDATE/例外实例等复杂结构：重复不可改，防改坏系列。
-                        InfoRow("重复", draft.repeat.summary())
+                        InfoRow("重复", draft.repeat.summary() + "（含例外，时间与重复已锁定）")
                     } else {
                         ClickRow("重复", draft.repeat.summary(), enabled = editable) {
                             dialog = EditorDialog.REPEAT

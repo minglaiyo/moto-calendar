@@ -26,3 +26,5 @@
 ## 构建
 
 CI（GitHub Actions）跑单元测试 + lint + assembleDebug。仓库暂无 Gradle Wrapper jar（二进制文件无法经 push-files 推送），CI 用 setup-gradle 指定版本构建；本地构建请先 `gradle wrapper` 生成 wrapper，或直接用本机 Gradle 9.9.3。
+
+审查修复（2026-12-29 P0+P1+必修）：系统日程提醒由本应用接收 EVENT_REMINDER 发通知（设置可关，避免与其他日历应用重复）；隐藏日历事件在应用内过滤；精确闹钟授权入口与改时间/时区/升级后重排；外部日程变化与跨天自动刷新；备份严格校验、恢复前留旧数据并取消旧闹钟；ics 时区名映射与未知时区警告、例外实例导入导出；导出截断/失败不再误报成功。

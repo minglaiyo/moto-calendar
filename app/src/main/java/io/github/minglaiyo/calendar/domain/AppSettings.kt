@@ -18,7 +18,7 @@ data class AppSettings(
     val nightMode: NightMode = NightMode.SYSTEM,
     /** 月格农历小字。 */
     val showLunar: Boolean = true,
-    /** 黄历入口（顶栏菜单「黄历 · 节日」）。 */
+    /** 黄历入口（点选中日/农历行进入）。 */
     val showAlmanac: Boolean = true,
     /** 节日/节气小字与议程节日卡、休·班角标。 */
     val showFestival: Boolean = true,

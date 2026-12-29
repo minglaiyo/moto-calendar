@@ -706,12 +706,6 @@ fun HomeScreen(
                 dayActionEpoch = null
                 openSpecials(null, autoNew = false)
             }
-            if (settings.showAlmanac) {
-                DayActionRow("黄历 · 节日", "看这一天的黄历") {
-                    dayActionEpoch = null
-                    screen = "almanac"
-                }
-            }
             DayActionRow("日期推算", "以这一天为基准") {
                 dayActionEpoch = null
                 screen = "dateCalc"
@@ -1102,7 +1096,7 @@ private fun DayCell(
                     Modifier
                 },
             )
-            // 长按月格出该日操作底页：新建事件/生日纪念/黄历/推算都在表内。
+            // 长按月格出该日操作底页：新建事件/生日纪念/推算都在表内，黄历点选中日进入。
             .combinedClickable(
                 role = Role.Button,
                 onClick = { onSelect(date) },
@@ -1188,8 +1182,8 @@ private fun DayCell(
 }
 
 /**
- * 首页选中日摘要条：操作都在日历表内——点农历看黄历·节日，
- * 点「距今天」胶囊进日期推算，下方一行直达生日·纪念·倒计时/黄历/推算，
+ * 首页选中日摘要条：点选中日/农历行进黄历·节日，
+ * 点「距今天」胶囊进日期推算，下方一行直达生日·纪念·倒计时/推算，
  * 不再塞顶栏菜单。长按日期格另有该日操作底页。
  */
 @Composable
@@ -1263,9 +1257,6 @@ private fun SelectedDaySummary(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             DayEntryChip("生日 · 纪念 · 倒计时", onSpecialsClick)
-            if (showAlmanac) {
-                DayEntryChip("黄历 · 节日", onAlmanacClick)
-            }
             DayEntryChip("日期推算", onDateCalcClick)
         }
     }

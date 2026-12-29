@@ -93,6 +93,7 @@ import io.github.minglaiyo.calendar.domain.SpecialOccurrence
 import io.github.minglaiyo.calendar.lunar.LunarCalendar
 import io.github.minglaiyo.calendar.reminder.SpecialDayReminder
 import io.github.minglaiyo.calendar.ui.theme.CalendarColors
+import io.github.minglaiyo.calendar.widget.WidgetUpdater
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -130,6 +131,12 @@ fun SpecialDaysScreen(
     var newKind by remember { mutableStateOf(SpecialKind.BIRTHDAY) }
     var showNewKindSheet by remember { mutableStateOf(false) }
 
+    // 保存/删除/导入后除了通知首页刷新标记，也刷新桌面倒数小部件。
+    fun notifyChanged() {
+        onChanged()
+        runCatching { WidgetUpdater.refreshAll(context) }
+    }
+
     // 通知权限：保存时申请（拒绝也能存，只是收不到通知）。
     val notificationLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -163,7 +170,7 @@ fun SpecialDaysScreen(
             result.imported.forEach { SpecialDayReminder.schedule(context, it) }
             if (result.imported.isNotEmpty()) {
                 requestNotificationPermission()
-                onChanged()
+                notifyChanged()
             }
             Toast.makeText(
                 context,
@@ -218,13 +225,13 @@ fun SpecialDaysScreen(
                     SpecialDayReminder.schedule(context, stored)
                     requestNotificationPermission()
                     editingId = null
-                    onChanged()
+                    notifyChanged()
                 },
                 onDelete = { id ->
                     days = repository.delete(id)
                     SpecialDayReminder.cancel(context, id)
                     editingId = null
-                    onChanged()
+                    notifyChanged()
                 },
             )
         }
@@ -469,7 +476,7 @@ fun SpecialDaysScreen(
                         deleteDay = null
                         days = repository.delete(day.id)
                         SpecialDayReminder.cancel(context, day.id)
-                        onChanged()
+                        notifyChanged()
                     },
                 ) { Text("删除") }
             },

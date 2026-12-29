@@ -57,6 +57,8 @@ object SettingsStore {
         ).sanitized()
         _state.value = settings
         loaded = true
+        // 已导入的节假日数据包随设置一起加载，界面与小部件共享同一份缓存。
+        HolidayPackStore.apply(context)
         return settings
     }
 

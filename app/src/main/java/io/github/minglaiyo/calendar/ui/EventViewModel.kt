@@ -8,6 +8,8 @@ import io.github.minglaiyo.calendar.data.CalendarInfo
 import io.github.minglaiyo.calendar.data.CalendarRepository
 import io.github.minglaiyo.calendar.data.SettingsStore
 import io.github.minglaiyo.calendar.data.EventDetail
+import io.github.minglaiyo.calendar.domain.ConflictSlot
+import io.github.minglaiyo.calendar.domain.EventConflicts
 import io.github.minglaiyo.calendar.domain.EventDraft
 import io.github.minglaiyo.calendar.domain.EventReminder
 import io.github.minglaiyo.calendar.domain.decodeEventDraft
@@ -182,6 +184,41 @@ class EventViewModel(
                     error = if (detail == null) "事件不存在或无权读取" else null,
                 )
             }
+        }
+    }
+
+    /**
+     * 保存前查时间冲突：查询草稿起止日（前后各放宽一天覆盖跨时区）内的事件实例，
+     * 用 [EventConflicts] 过滤；回调在主线程序列上触发（generation 不匹配则丢弃）。
+     */
+    fun findConflicts(draft: EventDraft, onResult: (List<ConflictSlot>) -> Unit) {
+        if (draft.validationError() != null) return
+        val gen = ++generation
+        loadJob?.cancel()
+        viewModelScope.launch {
+            val conflicts = withContext(Dispatchers.IO) {
+                val zone = draft.effectiveZone()
+                val target = ConflictSlot(
+                    eventId = draft.eventId,
+                    title = draft.title.trim().ifBlank { "（无标题）" },
+                    startMillis = draft.startMillis(zone),
+                    endMillis = draft.endMillis(zone),
+                    allDay = draft.allDay,
+                )
+                val from = draft.start.toLocalDate().minusDays(1)
+                val to = draft.end.toLocalDate().plusDays(1)
+                val candidates = repository.queryEvents(from, to).map { event ->
+                    ConflictSlot(
+                        eventId = event.eventId,
+                        title = event.title,
+                        startMillis = event.beginMillis,
+                        endMillis = event.endMillis,
+                        allDay = event.allDay,
+                    )
+                }
+                EventConflicts.find(target, candidates)
+            }
+            if (gen == generation) onResult(conflicts)
         }
     }
 

@@ -20,14 +20,17 @@ import io.github.minglaiyo.calendar.data.SpecialDayRepository
 import io.github.minglaiyo.calendar.domain.AppSettings
 import io.github.minglaiyo.calendar.domain.CalendarDates
 import io.github.minglaiyo.calendar.domain.Holidays
+import io.github.minglaiyo.calendar.domain.SpecialKind
+import io.github.minglaiyo.calendar.domain.SpecialOccurrence
 import io.github.minglaiyo.calendar.domain.SpecialDays
 import io.github.minglaiyo.calendar.lunar.LunarCalendar
 import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 
-enum class WidgetKind { MONTH, WEEK, AGENDA }
+enum class WidgetKind { MONTH, WEEK, AGENDA, COUNTDOWN }
 
 /** 月历小部件（4x4）：整月网格 + 农历小字 + 事件点，今天圆角框。 */
 class MonthWidgetProvider : BaseWidgetProvider(WidgetKind.MONTH)
@@ -37,6 +40,9 @@ class WeekWidgetProvider : BaseWidgetProvider(WidgetKind.WEEK)
 
 /** 议程小部件（4x2）：未来七天日程列表。 */
 class AgendaWidgetProvider : BaseWidgetProvider(WidgetKind.AGENDA)
+
+/** 倒数小部件（4x2）：最近的三条倒计时/生日/纪念日与剩余天数。 */
+class CountdownWidgetProvider : BaseWidgetProvider(WidgetKind.COUNTDOWN)
 
 abstract class BaseWidgetProvider(private val kind: WidgetKind) : AppWidgetProvider() {
     override fun onUpdate(
@@ -67,6 +73,7 @@ object WidgetUpdater {
             MonthWidgetProvider::class.java,
             WeekWidgetProvider::class.java,
             AgendaWidgetProvider::class.java,
+            CountdownWidgetProvider::class.java,
         )
         for (provider in providers) {
             val ids = manager.getAppWidgetIds(ComponentName(context, provider))
@@ -107,8 +114,10 @@ object WidgetRenderer {
             WidgetKind.MONTH -> renderMonth(context, views, settings, today, repository)
             WidgetKind.WEEK -> renderWeek(context, views, settings, today, repository)
             WidgetKind.AGENDA -> renderAgenda(context, views, settings, today, repository)
+            WidgetKind.COUNTDOWN -> renderCountdown(context, views, today)
         }
-        if (!hasPermission) {
+        // 倒数小部件只读本地特殊日数据，不依赖日历权限。
+        if (!hasPermission && kind != WidgetKind.COUNTDOWN) {
             views.addView(
                 R.id.widget_container,
                 line(context, "未授权日历，点开应用授权", secondary = true),
@@ -304,6 +313,61 @@ object WidgetRenderer {
             )
         } else {
             lines.forEach { views.addView(R.id.widget_container, it) }
+        }
+    }
+
+    private fun renderCountdown(
+        context: Context,
+        views: RemoteViews,
+        today: LocalDate,
+    ) {
+        views.setTextViewText(R.id.widget_title, "倒数日")
+        val entries: List<Pair<SpecialOccurrence, Long>> =
+            SpecialDayRepository(context).load()
+                .filter { it.kind != SpecialKind.REMINDER }
+                .mapNotNull { day ->
+                    val occurrence = SpecialDays.nextOccurrence(
+                        day,
+                        today,
+                        LunarCalendar::lunarToSolar,
+                    ) ?: return@mapNotNull null
+                    occurrence to ChronoUnit.DAYS.between(today, occurrence.date)
+                }
+                .sortedWith(
+                    compareBy<Pair<SpecialOccurrence, Long>> { it.first.date }
+                        .thenBy { it.first.day.name },
+                )
+        views.setTextViewText(
+            R.id.widget_subtitle,
+            if (entries.isEmpty()) {
+                "暂无倒计时与纪念日"
+            } else {
+                "${today.monthValue}月${today.dayOfMonth}日 · 共 ${entries.size} 个日子"
+            },
+        )
+        if (entries.isEmpty()) {
+            views.addView(
+                R.id.widget_container,
+                line(context, "点开应用添加倒数日/生日/纪念日", secondary = true),
+            )
+            return
+        }
+        for ((occurrence, left) in entries.take(3)) {
+            val prefix = if (left == 0L) {
+                "今天"
+            } else {
+                "${occurrence.date.monthValue}/${occurrence.date.dayOfMonth}"
+            }
+            val leftText = if (left == 0L) "就是今天" else "还有 $left 天"
+            val years = SpecialDays.yearsLabel(occurrence)
+            views.addView(
+                R.id.widget_container,
+                line(
+                    context,
+                    "$prefix  ${occurrence.day.name} · $leftText" +
+                        if (years.isBlank()) "" else " · $years",
+                ),
+            )
         }
     }
 

@@ -57,12 +57,16 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.minglaiyo.calendar.data.CalendarInfo
 import io.github.minglaiyo.calendar.data.CalendarRepository
+import io.github.minglaiyo.calendar.data.HolidayPackStore
 import io.github.minglaiyo.calendar.data.SettingsStore
 import io.github.minglaiyo.calendar.data.SpecialDayRepository
 import io.github.minglaiyo.calendar.domain.AppSettings
 import io.github.minglaiyo.calendar.domain.Backup
+import io.github.minglaiyo.calendar.domain.HolidayPack
+import io.github.minglaiyo.calendar.domain.Holidays
 import io.github.minglaiyo.calendar.domain.Ics
 import io.github.minglaiyo.calendar.domain.IcsEvent
+import io.github.minglaiyo.calendar.domain.LineEvents
 import io.github.minglaiyo.calendar.domain.NightMode
 import io.github.minglaiyo.calendar.domain.firstDayLabel
 import io.github.minglaiyo.calendar.domain.reminderLabel
@@ -118,6 +122,10 @@ fun SettingsScreen(
     var showSpecialTimePicker by remember { mutableStateOf(false) }
     // ics 导入预览（原版导入预览页）：解析后先列出来，确认才落库。
     var pendingIcs by remember { mutableStateOf<List<IcsEvent>?>(null) }
+    // 逐行文本导入预览：解析后先列出来，确认才落库。
+    var pendingLineImport by remember { mutableStateOf<LineEvents.Result?>(null) }
+    // 已导入的节假日数据包（按年份展示）。
+    var holidayPacks by remember { mutableStateOf(HolidayPackStore.loadAll(context)) }
     // 本地备份恢复预览：确认后才覆盖设置与特殊日。
     var pendingBackup by remember { mutableStateOf<Backup.Content?>(null) }
     var choiceDialog by remember { mutableStateOf<String?>(null) }
@@ -300,6 +308,143 @@ fun SettingsScreen(
         }
     }
 
+    val lineImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val calendarId = importCalendarId
+        if (calendarId == null) {
+            Toast.makeText(context, "没有可写的日历，先授权日历权限", Toast.LENGTH_LONG).show()
+            return@rememberLauncherForActivityResult
+        }
+        val defaultReminder = SettingsStore.current(context).defaultReminderMinutes
+        busy = true
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val text = context.contentResolver.openInputStream(uri)?.use { input ->
+                        readIcsText(input)
+                    } ?: throw IOException("无法打开文件")
+                    LineEvents.parse(text, defaultReminder)
+                }
+                if (result.events.isEmpty()) {
+                    val reason = result.errors.firstOrNull()
+                    Toast.makeText(
+                        context,
+                        reason?.let { "没有可导入的日程：$it" } ?: "文件里没有可导入的日程",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                } else {
+                    pendingLineImport = result
+                }
+            } catch (e: IcsTooLargeException) {
+                Toast.makeText(
+                    context,
+                    "文件过大（超过 ${MAX_ICS_BYTES / 1024 / 1024}MB），无法导入",
+                    Toast.LENGTH_LONG,
+                ).show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Toast.makeText(context, "导入失败：文件可能已损坏或无法读取", Toast.LENGTH_LONG)
+                    .show()
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun confirmLineImport() {
+        val result = pendingLineImport ?: return
+        val calendarId = importCalendarId ?: return
+        pendingLineImport = null
+        busy = true
+        scope.launch {
+            try {
+                val outcome = withContext(Dispatchers.IO) {
+                    repository.importIcsEvents(result.events, calendarId)
+                }
+                Toast.makeText(
+                    context,
+                    "导入 ${outcome.imported} 条，跳过重复 ${outcome.skipped} 条" +
+                        if (outcome.failed > 0) "，失败 ${outcome.failed} 条" else "",
+                    Toast.LENGTH_LONG,
+                ).show()
+                runCatching {
+                    onDataChanged()
+                    WidgetUpdater.refreshAll(context)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Toast.makeText(context, "导入失败", Toast.LENGTH_LONG).show()
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    // 节假日数据包导入：解析校验后按年份落盘并立即生效（替换该年内置数据）。
+    val holidayPackLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        busy = true
+        scope.launch {
+            try {
+                val pack = withContext(Dispatchers.IO) {
+                    val text = context.contentResolver.openInputStream(uri)?.use { input ->
+                        readIcsText(input)
+                    } ?: throw IOException("无法打开文件")
+                    val parsed = HolidayPack.parse(text) ?: return@withContext null
+                    if (HolidayPackStore.save(context, text, parsed)) parsed else null
+                }
+                if (pack == null) {
+                    Toast.makeText(
+                        context,
+                        "数据包格式不对或无法保存，未做任何修改",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                } else {
+                    holidayPacks = HolidayPackStore.loadAll(context)
+                    Toast.makeText(context, "已导入 ${pack.summary()}", Toast.LENGTH_LONG).show()
+                    runCatching { WidgetUpdater.refreshAll(context) }
+                }
+            } catch (e: IcsTooLargeException) {
+                Toast.makeText(context, "文件过大，无法导入", Toast.LENGTH_LONG).show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Toast.makeText(context, "导入失败：文件可能已损坏或无法读取", Toast.LENGTH_LONG)
+                    .show()
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun clearHolidayPacks() {
+        busy = true
+        scope.launch {
+            try {
+                val cleared = withContext(Dispatchers.IO) {
+                    HolidayPackStore.clear(context)
+                    HolidayPackStore.loadAll(context).isEmpty()
+                }
+                holidayPacks = emptyList()
+                if (cleared) {
+                    Toast.makeText(context, "已清除导入的节假日数据，恢复内置 2025–2027", Toast.LENGTH_LONG)
+                        .show()
+                    runCatching { WidgetUpdater.refreshAll(context) }
+                } else {
+                    Toast.makeText(context, "清除失败", Toast.LENGTH_LONG).show()
+                }
+            } finally {
+                busy = false
+            }
+        }
+    }
+
     val backupExportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/plain"),
     ) { uri ->
@@ -458,6 +603,48 @@ fun SettingsScreen(
                     )
                     Text(
                         "主题色跟随系统动态取色（Material You）",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                // 节假日数据包：内置近年数据，新年份通知公布后用户可手动导入 JSON。
+                SettingsCard(title = "节假日数据") {
+                    Text(
+                        "内置 ${Holidays.supportedYears.first}–${Holidays.supportedYears.last} 年法定节假日与调休；" +
+                            "新年份可导入 JSON 数据包，导入某年后该年以内置数据为底替换为数据包。",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    SettingsInfoRow(
+                        label = "已导入",
+                        value = if (holidayPacks.isEmpty()) {
+                            "无"
+                        } else {
+                            holidayPacks.joinToString("、") { "${it.year} 年" }
+                        },
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Button(
+                            onClick = {
+                                holidayPackLauncher.launch(
+                                    arrayOf("application/json", "text/plain", "*/*"),
+                                )
+                            },
+                            enabled = !busy,
+                            shape = RoundedCornerShape(percent = 50),
+                        ) { Text("导入节假日数据包") }
+                        if (holidayPacks.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = { clearHolidayPacks() },
+                                enabled = !busy,
+                                shape = RoundedCornerShape(percent = 50),
+                            ) { Text("清除已导入") }
+                        }
+                    }
+                    Text(
+                        "格式：{\"year\":2028,\"rest\":[{\"name\":\"元旦\",\"start\":\"1-1\",\"end\":\"1-1\"}]" +
+                            ",\"work\":[{\"name\":\"春节\",\"date\":\"1-22\"}]}，日期写 月-日。",
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -659,6 +846,23 @@ fun SettingsScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         OutlinedButton(
                             onClick = {
+                                lineImportLauncher.launch(
+                                    arrayOf("text/plain", "application/octet-stream", "*/*"),
+                                )
+                            },
+                            enabled = !busy && importCalendarId != null,
+                            shape = RoundedCornerShape(percent = 50),
+                        ) { Text("逐行导入文本") }
+                    }
+                    Text(
+                        "每行一条：2026-12-31 跨年晚会（全天）或 2026-12-31 19:30 跨年晚会" +
+                            "（定时 1 小时，可写 19:30-21:00）；# 开头为注释，无法识别的行会列出行号。",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        OutlinedButton(
+                            onClick = {
                                 backupExportLauncher.launch("moto-calendar-backup.txt")
                             },
                             enabled = !busy,
@@ -802,6 +1006,65 @@ fun SettingsScreen(
             SheetActionRow(
                 onCancel = { pendingIcs = null },
                 onConfirm = { confirmIcsImport() },
+                confirmLabel = "导入",
+            )
+        }
+    }
+
+    pendingLineImport?.let { result ->
+        val targetName = calendars.firstOrNull { it.id == importCalendarId }
+            ?.displayName ?: "所选日历"
+        CalendarBottomSheet(
+            title = "逐行导入预览",
+            onDismiss = { pendingLineImport = null },
+        ) {
+            Text(
+                "共 ${result.events.size} 条可导入，将导入到「${targetName}」" +
+                    if (result.errors.isNotEmpty()) "；${result.errors.size} 行无法识别，已跳过。" else "。",
+                fontSize = 14.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.padding(bottom = 8.dp))
+            for (event in result.events.take(20)) {
+                val dateText = if (event.allDay) {
+                    "${event.start.toLocalDate()} 全天"
+                } else {
+                    val startText = event.start.toString().replace('T', ' ').take(16)
+                    val endText = event.end.toString().substringAfter('T').take(5)
+                    "$startText–$endText"
+                }
+                Text(
+                    text = "· ${event.title}  $dateText",
+                    fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(vertical = 3.dp),
+                )
+            }
+            if (result.events.size > 20) {
+                Text(
+                    "…其余 ${result.events.size - 20} 条一并导入",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            for (error in result.errors.take(3)) {
+                Text(
+                    error,
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            if (result.errors.size > 3) {
+                Text(
+                    "…另有 ${result.errors.size - 3} 行无法识别",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            SheetActionRow(
+                onCancel = { pendingLineImport = null },
+                onConfirm = { confirmLineImport() },
                 confirmLabel = "导入",
             )
         }

@@ -4,4 +4,5 @@
     <string name="widget_month_description">月历：整月日期与农历</string>
     <string name="widget_week_description">周历：本周日期与今日日程</string>
     <string name="widget_agenda_description">议程：未来七天日程</string>
+    <string name="widget_countdown_description">倒数：倒计时、生日与纪念日剩余天数</string>
 </resources>

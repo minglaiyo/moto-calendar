@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.minglaiyo.calendar.data.EventDetail
+import io.github.minglaiyo.calendar.domain.ConflictSlot
 import io.github.minglaiyo.calendar.domain.EventDraft
 import io.github.minglaiyo.calendar.domain.EventReminder
 import io.github.minglaiyo.calendar.domain.REMINDER_PRESETS
@@ -95,6 +96,33 @@ private val EVENT_COLORS: List<Int> = listOf(
 private val TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 
 /** 参会人状态文案（原始值见 CalendarContract.Attendees 的状态常量）。 */
+/** 冲突条目时间文案：全天事件写「全天」，定时写系统时区的起止时刻（跨日带日期）。 */
+private fun conflictRangeLabel(slot: ConflictSlot): String {
+    if (slot.allDay) return "全天"
+    val zone = ZoneId.systemDefault()
+    val start = Instant.ofEpochMilli(slot.startMillis).atZone(zone)
+    val end = Instant.ofEpochMilli(slot.endMillis).atZone(zone)
+    return if (start.toLocalDate() == end.toLocalDate()) {
+        "%02d:%02d–%02d:%02d".format(
+            start.hour,
+            start.minute,
+            end.hour,
+            end.minute,
+        )
+    } else {
+        "%d/%d %02d:%02d–%d/%d %02d:%02d".format(
+            start.monthValue,
+            start.dayOfMonth,
+            start.hour,
+            start.minute,
+            end.monthValue,
+            end.dayOfMonth,
+            end.hour,
+            end.minute,
+        )
+    }
+}
+
 private fun attendeeStatusLabel(status: Int): String = when (status) {
     CalendarContract.Attendees.ATTENDEE_STATUS_ACCEPTED -> "已接受"
     CalendarContract.Attendees.ATTENDEE_STATUS_DECLINED -> "已拒绝"
@@ -798,6 +826,11 @@ fun EventEditorScreen(
             LaunchedEffect(draft) { viewModel.onDraftChanged(draft) }
             var dialog by remember(sessionKey) { mutableStateOf(EditorDialog.NONE) }
             var confirmDiscard by remember(sessionKey) { mutableStateOf(false) }
+            // 保存前冲突检查：有重叠时先弹确认（草稿快照 + 冲突列表）。
+            var pendingConflict by remember(sessionKey) {
+                mutableStateOf<Pair<EventDraft, List<ConflictSlot>>?>(null)
+            }
+            var checkingConflicts by remember(sessionKey) { mutableStateOf(false) }
             val dirty = draft != initialDraft
             val validationError = draft.validationError()
 
@@ -806,6 +839,20 @@ fun EventEditorScreen(
             fun tryBack() {
                 if (state.saving) return
                 if (dirty) confirmDiscard = true else onBack()
+            }
+            // 点保存：先查冲突；无冲突直接保存，有冲突弹确认框由用户决定。
+            fun requestSave() {
+                if (state.saving || checkingConflicts) return
+                val snapshot = draft
+                checkingConflicts = true
+                viewModel.findConflicts(snapshot) { conflicts ->
+                    checkingConflicts = false
+                    if (conflicts.isEmpty()) {
+                        viewModel.save(snapshot) { id -> onSaved(id, snapshot) }
+                    } else {
+                        pendingConflict = snapshot to conflicts
+                    }
+                }
             }
             // 始终拦截：saving 时 tryBack 吞掉返回；enabled=false 会撤拦截退应用。
             BackHandler(onBack = ::tryBack)
@@ -816,17 +863,19 @@ fun EventEditorScreen(
                 backEnabled = !state.saving,
             ) {
                 Button(
-                    onClick = {
-                        // 冻结快照：落库与详情页实例时刻用同一份草稿。
-                        val snapshot = draft
-                        viewModel.save(snapshot) { id -> onSaved(id, snapshot) }
-                    },
-                    enabled = validationError == null && !state.saving,
+                    onClick = { requestSave() },
+                    enabled = validationError == null && !state.saving && !checkingConflicts,
                     shape = RoundedCornerShape(percent = 50),
                 ) {
                     Icon(Icons.Filled.Check, contentDescription = null, Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text(if (state.saving) "保存中" else "保存")
+                    Text(
+                        when {
+                            state.saving -> "保存中"
+                            checkingConflicts -> "检查中"
+                            else -> "保存"
+                        },
+                    )
                 }
             }
 
@@ -1540,6 +1589,48 @@ fun EventEditorScreen(
                     },
                     dismissButton = {
                         TextButton(onClick = { confirmDiscard = false }) { Text("继续编辑") }
+                    },
+                )
+            }
+
+            // 时间冲突确认：列出重叠日程，用户可返回修改或坚持保存。
+            pendingConflict?.let { (snapshot, conflicts) ->
+                AlertDialog(
+                    onDismissRequest = { pendingConflict = null },
+                    title = { Text("时间冲突") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                "与 ${conflicts.size} 个日程时间重叠" +
+                                    if (snapshot.repeat.isRepeating) "（按首次发生时间检查）：" else "：",
+                            )
+                            for (conflict in conflicts.take(5)) {
+                                Text(
+                                    "· ${conflictRangeLabel(conflict)}  ${conflict.title}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (conflicts.size > 5) {
+                                Text(
+                                    "…等 ${conflicts.size} 个日程",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Text("仍要保存吗？")
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                pendingConflict = null
+                                viewModel.save(snapshot) { id -> onSaved(id, snapshot) }
+                            },
+                        ) { Text("仍然保存") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { pendingConflict = null }) { Text("返回修改") }
                     },
                 )
             }

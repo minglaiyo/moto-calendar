@@ -81,8 +81,39 @@ object Holidays {
         LocalDate.of(2027, 10, 9) to "国庆节",
     ).toMap()
 
-    /** 某日的休/班标记，无标记返回 null。 */
+    // 用户导入的节假日数据包：某年导入后该年以数据包为准（替换内置同年数据）。
+    @Volatile
+    private var customRests: List<Range> = emptyList()
+
+    @Volatile
+    private var customWorks: Map<LocalDate, String> = emptyMap()
+
+    @Volatile
+    private var customYears: Set<Int> = emptySet()
+
+    /** 应用导入的数据包（整体替换）；空列表恢复仅内置数据。 */
+    fun setCustomPacks(packs: List<HolidayPack>) {
+        customRests = packs.flatMap { pack ->
+            pack.rests.map { Range(it.start, it.end, it.name) }
+        }
+        customWorks = packs.flatMap { pack ->
+            pack.works.map { it.date to it.name }
+        }.toMap()
+        customYears = packs.map { it.year }.toSet()
+    }
+
+    /** 已导入数据包覆盖的年份（升序）。 */
+    fun importedYears(): List<Int> = customYears.sorted()
+
+    /** 某日的休/班标记，无标记返回 null。导入年份以内置数据为底不再叠加。 */
     fun mark(date: LocalDate): HolidayMark? {
+        if (date.year in customYears) {
+            customWorks[date]?.let { return HolidayMark(it, isRest = false) }
+            val customRest = customRests.firstOrNull {
+                !date.isBefore(it.start) && !date.isAfter(it.end)
+            }
+            return customRest?.let { HolidayMark(it.name, isRest = true) }
+        }
         workDays[date]?.let { return HolidayMark(it, isRest = false) }
         val rest = restRanges.firstOrNull { !date.isBefore(it.start) && !date.isAfter(it.end) }
         return rest?.let { HolidayMark(it.name, isRest = true) }
@@ -98,16 +129,23 @@ object Holidays {
         val days: Long get() = end.toEpochDay() - start.toEpochDay() + 1
     }
 
-    fun arrangements(year: Int): List<Arrangement> =
-        restRanges.filter { it.start.year == year }.map { range ->
+    fun arrangements(year: Int): List<Arrangement> {
+        val rests = if (year in customYears) {
+            customRests.filter { it.start.year == year }
+        } else {
+            restRanges.filter { it.start.year == year }
+        }
+        val works = workDays.filterKeys { it.year !in customYears } + customWorks
+        return rests.sortedBy { it.start }.map { range ->
             Arrangement(
                 name = range.name,
                 start = range.start,
                 end = range.end,
-                workDays = workDays.filterValues { it == range.name }
+                workDays = works.filterValues { it == range.name }
                     .keys.filter { it.year == year }.sorted(),
             )
         }
+    }
 
     // ---- 节日表 ----
 

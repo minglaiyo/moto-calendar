@@ -1,11 +1,5 @@
 package io.github.minglaiyo.calendar.ui
 
-import android.app.Activity
-import android.content.Intent
-import android.speech.RecognizerIntent
-import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -40,7 +34,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -80,18 +73,6 @@ fun SearchScreen(
     onEventClick: (CalendarEvent) -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf(state.searchQuery) }
-    val context = androidx.compose.ui.platform.LocalContext.current
-    // 语音搜索（原版搜索页语音入口）：走系统识别器，无识别服务时提示不崩。
-    val voiceLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val spoken = result.data
-                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-                ?.firstOrNull()?.trim().orEmpty()
-            if (spoken.isNotEmpty()) query = spoken
-        }
-    }
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) {
         runCatching { focusRequester.requestFocus() }
@@ -150,23 +131,6 @@ fun SearchScreen(
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { onSearch(query) }),
                 )
-                TextButton(onClick = {
-                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                        putExtra(
-                            RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                            RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
-                        )
-                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
-                        putExtra(RecognizerIntent.EXTRA_PROMPT, "说出要搜索的事件")
-                    }
-                    runCatching { voiceLauncher.launch(intent) }.onFailure {
-                        Toast.makeText(
-                            context,
-                            "这台设备没有可用的语音识别服务",
-                            Toast.LENGTH_LONG,
-                        ).show()
-                    }
-                }) { Text("语音") }
             }
             when {
                 !state.permissionGranted -> {

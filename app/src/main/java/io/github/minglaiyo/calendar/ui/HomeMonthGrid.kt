@@ -51,7 +51,9 @@ import io.github.minglaiyo.calendar.domain.CalendarDates
 import io.github.minglaiyo.calendar.domain.Holidays
 import io.github.minglaiyo.calendar.lunar.LunarCalendar
 import io.github.minglaiyo.calendar.ui.theme.CalendarColors
+import io.github.minglaiyo.calendar.ui.theme.LocalCalendarCellHeight
 import io.github.minglaiyo.calendar.ui.theme.LocalIsDark
+import io.github.minglaiyo.calendar.ui.theme.DesignTokens
 import java.time.LocalDate
 import java.time.YearMonth
 
@@ -82,15 +84,15 @@ internal fun TopBar(
             } else {
                 "${visibleMonth.year}年${visibleMonth.monthValue}月"
             },
-            fontSize = 32.sp,
+            fontSize = DesignTokens.TitleMaxSp.sp,
             fontWeight = FontWeight.ExtraBold,
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             softWrap = false,
-            // 标题占满剩余宽度，字号随可用宽度自适应（20–32sp）：窄屏/大字体下完整显示年月，不截成 202…。
+            // 标题占满剩余宽度，字号随可用宽度自适应（22–28sp）：窄屏/大字体下完整显示年月，不截成 202…。
             autoSize = TextAutoSize.StepBased(
-                minFontSize = 20.sp,
-                maxFontSize = 32.sp,
+                minFontSize = DesignTokens.TitleMinSp.sp,
+                maxFontSize = DesignTokens.TitleMaxSp.sp,
                 stepSize = 2.sp,
             ),
             modifier = Modifier
@@ -359,13 +361,33 @@ internal fun DayCell(
     }
     val dark = LocalIsDark.current
     val festivalColor = if (dark) CalendarColors.festivalDark else CalendarColors.festival
+    val cellHeight = LocalCalendarCellHeight.current
+    val cellLabel = when {
+        festival -> lunar?.let { LunarCalendar.cellLabel(it, eve, showFestival) } ?: ""
+        solarTerm != null -> solarTerm
+        // 节日开关关时 cellLabel 不回节日名，只显示月名/农历日。
+        showLunar && lunar != null -> LunarCalendar.cellLabel(lunar, eve, showFestival)
+        else -> ""
+    }
+    // TalkBack 读完整日期与状态，不只读一个数字。
+    val dayDescription = buildString {
+        append("${date.year}年${date.monthValue}月${date.dayOfMonth}日")
+        append(" 周${CalendarDates.weekdayName(date.dayOfWeek)}")
+        if (!inMonth) append("，非本月")
+        if (isToday) append("，今天")
+        if (isSelected) append("，已选中")
+        if (cellLabel.isNotEmpty()) append("，$cellLabel")
+        if (mark != null) append(if (mark.isRest) "，休" else "，班")
+        if (hasEvents) append("，有日程")
+        if (hasSpecials) append("，有生日纪念")
+    }
 
     val cellShape = RoundedCornerShape(14.dp)
     Box(modifier = modifier) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(66.dp)
+            .height(cellHeight)
             .alpha(if (inMonth) 1f else 0.35f)
             .padding(horizontal = 2.dp, vertical = 2.dp)
             // clip 必须在 clickable 之前：否则按压水波纹按整格矩形画，
@@ -403,7 +425,8 @@ internal fun DayCell(
                     if (isSelected && showAlmanac) onAlmanacClick() else onSelect(date)
                 },
                 onLongClick = { onLongPress(date) },
-            ),
+            )
+            .semantics { contentDescription = dayDescription },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -416,13 +439,7 @@ internal fun DayCell(
         )
         Text(
             // 小字优先级：农历节日 > 节气 > 农历日；开关关掉的来源不显示。
-            text = when {
-                festival && lunar != null -> LunarCalendar.cellLabel(lunar, eve, showFestival)
-                solarTerm != null -> solarTerm
-                // 节日开关关时 cellLabel 不回节日名，只显示月名/农历日。
-                showLunar && lunar != null -> LunarCalendar.cellLabel(lunar, eve, showFestival)
-                else -> ""
-            },
+            text = cellLabel,
             fontSize = 11.sp,
             lineHeight = 13.sp,
             maxLines = 1,

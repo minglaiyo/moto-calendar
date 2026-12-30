@@ -35,6 +35,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -42,6 +44,7 @@ import io.github.minglaiyo.calendar.data.EventDetail
 import io.github.minglaiyo.calendar.domain.ConflictSlot
 import io.github.minglaiyo.calendar.domain.formatDate
 import io.github.minglaiyo.calendar.ui.theme.CalendarColors
+import io.github.minglaiyo.calendar.ui.theme.DesignTokens
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -158,7 +161,7 @@ internal fun ScreenTopBar(
 internal fun SectionCard(content: @Composable () -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(28.dp),
+        shape = RoundedCornerShape(DesignTokens.RadiusCard),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
         Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
@@ -438,6 +441,7 @@ internal fun Stepper(
         IconButton(
             onClick = { onChange((value - 1).coerceAtLeast(min)) },
             enabled = enabled && value > min,
+            modifier = Modifier.semantics { contentDescription = "减少" },
         ) { Text("−", fontSize = 20.sp) }
         Text(
             value.toString(),

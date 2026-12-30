@@ -35,6 +35,7 @@ import io.github.minglaiyo.calendar.domain.Holidays
 import io.github.minglaiyo.calendar.domain.SpecialDays
 import io.github.minglaiyo.calendar.domain.SpecialOccurrence
 import io.github.minglaiyo.calendar.lunar.LunarCalendar
+import io.github.minglaiyo.calendar.ui.theme.DesignTokens
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -174,7 +175,7 @@ internal fun Agenda(
             item(key = "permission") {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(28.dp),
+                    shape = RoundedCornerShape(DesignTokens.RadiusCard),
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.surface,
                     ),
@@ -242,7 +243,7 @@ private fun FestivalAgendaCard(day: AgendaDay) {
     // 节日卡只展示，不可点：黄历只留再点已选中日期格一个入口。
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(28.dp),
+        shape = RoundedCornerShape(DesignTokens.RadiusCard),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface,
         ),
@@ -279,7 +280,7 @@ private fun SpecialOccurrenceCard(occurrence: SpecialOccurrence, onClick: () -> 
     Card(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(28.dp),
+        shape = RoundedCornerShape(DesignTokens.RadiusCard),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface,
         ),
@@ -328,7 +329,7 @@ internal fun EventCard(event: CalendarEvent, onEventClick: (CalendarEvent) -> Un
     Card(
         onClick = { onEventClick(event) },
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(28.dp),
+        shape = RoundedCornerShape(DesignTokens.RadiusCard),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface,
         ),

@@ -51,6 +51,7 @@ import io.github.minglaiyo.calendar.domain.Holidays
 import io.github.minglaiyo.calendar.lunar.LunarCalendar
 import io.github.minglaiyo.calendar.ui.theme.CalendarColors
 import io.github.minglaiyo.calendar.ui.theme.LocalIsDark
+import io.github.minglaiyo.calendar.ui.theme.DesignTokens
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -364,7 +365,7 @@ internal fun AlmanacPill(text: String, container: Color, content: Color) {
 internal fun AlmanacCard(content: @Composable () -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(28.dp),
+        shape = RoundedCornerShape(DesignTokens.RadiusCard),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface,
         ),

@@ -18,6 +18,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
 import io.github.minglaiyo.calendar.domain.AppSettings
 import io.github.minglaiyo.calendar.domain.NightMode
@@ -40,21 +42,37 @@ object CalendarColors {
     var onFab: Color by mutableStateOf(Color(0xFF2E3A2A))
         private set
 
-    /** 选中日圆角框填充/描边（原版截图）。 */
-    val selectedFill = Color(0xFFE2E3DD)
-    val selectedBorder = Color(0xFF7E8178)
-    val selectedFillDark = Color(0xFF2C332A)
-    val selectedBorderDark = Color(0xFF9AA695)
+    // 选中日与节日色不再写死：跟随当前动态取色方案派生，
+    // 避免固定灰/红与壁纸动态色冲突、深色主题对比度不足。
+    var selectedFill: Color by mutableStateOf(Color(0xFFE2E3DD))
+        private set
+    var selectedBorder: Color by mutableStateOf(Color(0xFF7E8178))
+        private set
+    var selectedFillDark: Color by mutableStateOf(Color(0xFF2C332A))
+        private set
+    var selectedBorderDark: Color by mutableStateOf(Color(0xFF9AA695))
+        private set
 
-    /** 节日/周末红。 */
-    val festival = Color(0xFFC62828)
-    val festivalDark = Color(0xFFEF9A9A)
+    /** 节日/周末红（取当前主题的 error 语义色）。 */
+    var festival: Color by mutableStateOf(Color(0xFFC62828))
+        private set
+    var festivalDark: Color by mutableStateOf(Color(0xFFEF9A9A))
+        private set
 
-    fun applyScheme(scheme: ColorScheme) {
+    fun applyScheme(scheme: ColorScheme, dark: Boolean) {
         accent = scheme.primary
         onAccent = scheme.onPrimary
         fab = scheme.primaryContainer
         onFab = scheme.onPrimaryContainer
+        // 当前主题一律用动态方案的成对色彩；另一套只作切换瞬间的静态回退。
+        val light = if (dark) lightColorScheme() else scheme
+        val night = if (dark) scheme else darkColorScheme()
+        selectedFill = light.primaryContainer
+        selectedBorder = light.primary
+        festival = light.error
+        selectedFillDark = night.primaryContainer
+        selectedBorderDark = night.primary
+        festivalDark = night.error
     }
 }
 
@@ -78,17 +96,30 @@ fun MotoCalendarTheme(
         darkTheme -> darkColorScheme()
         else -> lightColorScheme()
     }
-    CalendarColors.applyScheme(colorScheme)
-    CompositionLocalProvider(LocalIsDark provides darkTheme) {
+    CalendarColors.applyScheme(colorScheme, darkTheme)
+    // 日期格高度由窗口可用高度/字体缩放推导（LocalWindowInfo 跟随窗口尺寸变化），
+    // 首页折叠行程与日期格共用同一值。
+    val density = LocalDensity.current
+    val windowHeightDp = with(density) {
+        LocalWindowInfo.current.containerSize.height.toDp().value
+    }
+    val cellHeight = CalendarMetrics.cellHeight(
+        windowHeightDp.toInt(),
+        density.fontScale,
+    )
+    CompositionLocalProvider(
+        LocalIsDark provides darkTheme,
+        LocalCalendarCellHeight provides cellHeight,
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             // 全局圆角阶梯：菜单/按钮/Snackbar 等默认组件不留直角。
             shapes = Shapes(
-                extraSmall = RoundedCornerShape(8.dp),
-                small = RoundedCornerShape(12.dp),
-                medium = RoundedCornerShape(16.dp),
-                large = RoundedCornerShape(20.dp),
-                extraLarge = RoundedCornerShape(28.dp),
+                extraSmall = RoundedCornerShape(DesignTokens.Space2),
+                small = RoundedCornerShape(DesignTokens.RadiusChip),
+                medium = RoundedCornerShape(DesignTokens.RadiusContainer),
+                large = RoundedCornerShape(DesignTokens.RadiusCard),
+                extraLarge = RoundedCornerShape(DesignTokens.RadiusSheet),
             ),
             content = content,
         )

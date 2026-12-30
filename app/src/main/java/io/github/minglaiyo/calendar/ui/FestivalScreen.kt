@@ -51,6 +51,7 @@ import io.github.minglaiyo.calendar.domain.Holidays
 import io.github.minglaiyo.calendar.lunar.LunarCalendar
 import io.github.minglaiyo.calendar.ui.theme.CalendarColors
 import io.github.minglaiyo.calendar.ui.theme.LocalIsDark
+import io.github.minglaiyo.calendar.ui.theme.DesignTokens
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 
@@ -111,7 +112,7 @@ internal fun FestivalPage(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(28.dp))
+                    .clip(RoundedCornerShape(DesignTokens.RadiusCard))
                     .background(
                         Brush.horizontalGradient(
                             listOf(
@@ -246,7 +247,7 @@ private fun FestivalCard(
     Card(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(28.dp),
+        shape = RoundedCornerShape(DesignTokens.RadiusCard),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface,
         ),

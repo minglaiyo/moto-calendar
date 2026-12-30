@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.minglaiyo.calendar.domain.reminderLabel
+import io.github.minglaiyo.calendar.ui.theme.DesignTokens
 
 /**
  * 事件详情：从议程卡片点入，显示该实例的时间；重复事件标注系列，
@@ -80,7 +81,7 @@ fun EventDetailScreen(
                         .fillMaxWidth()
                         .navigationBarsPadding()
                         .padding(horizontal = 20.dp, vertical = 12.dp),
-                    shape = RoundedCornerShape(28.dp),
+                    shape = RoundedCornerShape(DesignTokens.RadiusCard),
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.surface,
                     ),

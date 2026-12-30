@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.minglaiyo.calendar.data.CalendarEvent
 import io.github.minglaiyo.calendar.domain.CalendarDates
+import io.github.minglaiyo.calendar.ui.theme.DesignTokens
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -290,7 +291,7 @@ private fun SearchHintCard(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp, vertical = 12.dp),
-        shape = RoundedCornerShape(28.dp),
+        shape = RoundedCornerShape(DesignTokens.RadiusCard),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface,
         ),

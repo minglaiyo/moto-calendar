@@ -71,7 +71,10 @@ import io.github.minglaiyo.calendar.domain.SpecialKind
 import io.github.minglaiyo.calendar.lunar.LunarCalendar
 import io.github.minglaiyo.calendar.reminder.SpecialDayReminder
 import io.github.minglaiyo.calendar.ui.theme.CalendarColors
+import io.github.minglaiyo.calendar.ui.theme.CalendarMetrics
+import io.github.minglaiyo.calendar.ui.theme.LocalCalendarCellHeight
 import io.github.minglaiyo.calendar.widget.WidgetUpdater
+import io.github.minglaiyo.calendar.ui.theme.DesignTokens
 import java.time.LocalDate
 import java.time.YearMonth
 import kotlinx.coroutines.flow.drop
@@ -469,9 +472,14 @@ fun HomeScreen(
         pageCount = { PAGER_PAGES },
     )
 
-    // 折叠行程（px）：展开 426dp（表头 + 6×66dp 月格）→ 折叠 66dp 周条。
-    // 用常量而非测量，跟手过程零延迟；字体放大导致的溢出由 clipToBounds 兜底。
-    val collapseRangePx = with(LocalDensity.current) { 360.dp.toPx() }
+    // 折叠行程（px）与日期格高度同源：常规机型展开 426dp（表头 + 6×66dp）
+    // → 折叠 66dp 周条；小屏/横屏/大字体由 CalendarMetrics 按窗口推导。
+    // 用常量而非测量，跟手过程零延迟；溢出由 clipToBounds 兜底。
+    val cellHeight = LocalCalendarCellHeight.current
+    val expandedHeaderHeight = CalendarMetrics.expandedHeight(cellHeight)
+    val collapseRangePx = with(LocalDensity.current) {
+        CalendarMetrics.collapseRange(cellHeight).toPx()
+    }
     // 列表滚动与月历折叠联动（原版小米日历的滚动逻辑）：
     // 上滑先把日历头收成周条，收完再滚议程；列表回到顶部继续下拉则展开回整月。
     val collapseConnection = remember {
@@ -512,7 +520,7 @@ fun HomeScreen(
             animate(
                 initialValue = collapseProgress,
                 targetValue = target,
-                animationSpec = tween(180),
+                animationSpec = tween(DesignTokens.SnapDurationMs),
             ) { value, _ -> collapseProgress = value }
         }
     }
@@ -617,7 +625,7 @@ fun HomeScreen(
             // 月历/周条容器：高度随 collapseProgress 连续插值，列表上滑即跟手收成周条。
             // 展开层（表头 + 月 pager）向上平移淡出，折叠层（周条）淡入；
             // 完全折叠后不再组合展开层，避免透明视图继续吃触摸。
-            val headerHeight = lerp(426.dp, 66.dp, collapseProgress)
+            val headerHeight = lerp(expandedHeaderHeight, cellHeight, collapseProgress)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()

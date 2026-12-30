@@ -19,7 +19,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DatePicker
@@ -57,6 +57,7 @@ import io.github.minglaiyo.calendar.domain.Festival
 import io.github.minglaiyo.calendar.domain.HolidayMark
 import io.github.minglaiyo.calendar.domain.Holidays
 import io.github.minglaiyo.calendar.lunar.LunarCalendar
+import io.github.minglaiyo.calendar.ui.theme.DesignTokens
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -370,7 +371,7 @@ private fun fullDateLabel(date: LocalDate): String =
 private fun CalcCard(content: @Composable () -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(28.dp),
+        shape = RoundedCornerShape(DesignTokens.RadiusCard),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface,
         ),
@@ -414,7 +415,7 @@ private fun DatePickRow(label: String, date: LocalDate, onClick: () -> Unit) {
             )
         }
         Icon(
-            Icons.Filled.KeyboardArrowRight,
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )

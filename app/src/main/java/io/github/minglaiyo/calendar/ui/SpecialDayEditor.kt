@@ -18,7 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -59,6 +59,7 @@ import io.github.minglaiyo.calendar.domain.SpecialDay
 import io.github.minglaiyo.calendar.domain.SpecialDays
 import io.github.minglaiyo.calendar.domain.SpecialKind
 import io.github.minglaiyo.calendar.lunar.LunarCalendar
+import io.github.minglaiyo.calendar.ui.theme.DesignTokens
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -530,7 +531,7 @@ internal fun SpecialDayEditor(
     if (showDeleteConfirm && initial != null) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
-            shape = RoundedCornerShape(28.dp),
+            shape = RoundedCornerShape(DesignTokens.RadiusCard),
             title = { Text("删除「${initial.name}」？") },
             text = { Text("删除后月视图标记与提醒一并取消。") },
             confirmButton = {
@@ -550,7 +551,7 @@ internal fun SpecialDayEditor(
     if (showDiscardConfirm) {
         AlertDialog(
             onDismissRequest = { showDiscardConfirm = false },
-            shape = RoundedCornerShape(28.dp),
+            shape = RoundedCornerShape(DesignTokens.RadiusCard),
             title = { Text("放弃修改？") },
             text = { Text("尚未保存的修改将丢失。") },
             confirmButton = {
@@ -576,7 +577,7 @@ private fun remindLabel(days: Int): String = if (days == 0) "当天" else "提�
 private fun EditorCard(content: @Composable () -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(28.dp),
+        shape = RoundedCornerShape(DesignTokens.RadiusCard),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface,
         ),
@@ -611,7 +612,7 @@ private fun ClickRow(label: String, value: String, onClick: () -> Unit) {
             modifier = Modifier.weight(1f),
         )
         Icon(
-            Icons.Filled.KeyboardArrowRight,
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )

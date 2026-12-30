@@ -27,7 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
@@ -66,6 +66,7 @@ import io.github.minglaiyo.calendar.domain.SpecialOccurrence
 import io.github.minglaiyo.calendar.lunar.LunarCalendar
 import io.github.minglaiyo.calendar.reminder.SpecialDayReminder
 import io.github.minglaiyo.calendar.widget.WidgetUpdater
+import io.github.minglaiyo.calendar.ui.theme.DesignTokens
 import java.time.LocalDate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -305,7 +306,7 @@ fun SpecialDaysScreen(
                     )
                 }
                 Icon(
-                    Icons.Filled.KeyboardArrowRight,
+                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -437,7 +438,7 @@ fun SpecialDaysScreen(
     deleteDay?.let { day ->
         AlertDialog(
             onDismissRequest = { deleteDay = null },
-            shape = RoundedCornerShape(28.dp),
+            shape = RoundedCornerShape(DesignTokens.RadiusCard),
             title = { Text("删除「${day.name}」？") },
             text = { Text("删除后月视图标记与提醒一并取消。") },
             confirmButton = {

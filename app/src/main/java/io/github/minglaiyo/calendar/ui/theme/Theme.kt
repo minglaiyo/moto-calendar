@@ -6,6 +6,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
+import androidx.compose.material3.Typography
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -62,16 +66,17 @@ object CalendarColors {
     fun applyScheme(scheme: ColorScheme, dark: Boolean) {
         accent = scheme.primary
         onAccent = scheme.onPrimary
-        fab = scheme.primaryContainer
-        onFab = scheme.onPrimaryContainer
+        // MD3E FAB：primary 实底（效果图），不再 tonal 浅底。
+        fab = scheme.primary
+        onFab = scheme.onPrimary
         // 当前主题一律用动态方案的成对色彩；另一套只作切换瞬间的静态回退。
         val light = if (dark) lightColorScheme() else scheme
         val night = if (dark) scheme else darkColorScheme()
-        selectedFill = light.primaryContainer
-        selectedBorder = light.primary
+        selectedFill = light.secondaryContainer
+        selectedBorder = light.secondary
         festival = light.error
-        selectedFillDark = night.primaryContainer
-        selectedBorderDark = night.primary
+        selectedFillDark = night.secondaryContainer
+        selectedBorderDark = night.secondary
         festivalDark = night.error
     }
 }
@@ -114,6 +119,14 @@ fun MotoCalendarTheme(
         MaterialTheme(
             colorScheme = colorScheme,
             // 全局圆角阶梯：菜单/按钮/Snackbar 等默认组件不留直角。
+            // MD3E 排版层级：标题更重、字号拉开。
+            typography = Typography(
+                headlineLarge = TextStyle(fontSize = 32.sp, lineHeight = 40.sp, fontWeight = FontWeight.Bold),
+                headlineMedium = TextStyle(fontSize = 28.sp, lineHeight = 36.sp, fontWeight = FontWeight.Bold),
+                titleLarge = TextStyle(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold),
+                titleMedium = TextStyle(fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold),
+                labelLarge = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold),
+            ),
             shapes = Shapes(
                 extraSmall = RoundedCornerShape(DesignTokens.Space2),
                 small = RoundedCornerShape(DesignTokens.RadiusChip),

@@ -177,7 +177,7 @@ internal fun Agenda(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(DesignTokens.RadiusCard),
                     colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surface,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
                     ),
                 ) {
                     Column(modifier = Modifier.padding(20.dp)) {
@@ -245,7 +245,8 @@ private fun FestivalAgendaCard(day: AgendaDay) {
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(DesignTokens.RadiusCard),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface,
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
         ),
     ) {
         Column(modifier = Modifier.padding(horizontal = 24.dp, vertical = 18.dp)) {
@@ -256,7 +257,7 @@ private fun FestivalAgendaCard(day: AgendaDay) {
                 ).joinToString(" · "),
                 fontSize = 17.sp,
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
             )
             val description = day.festivals.firstOrNull {
                 it.description.isNotBlank()
@@ -266,7 +267,7 @@ private fun FestivalAgendaCard(day: AgendaDay) {
                     description,
                     fontSize = 15.sp,
                     lineHeight = 22.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.75f),
                     modifier = Modifier.padding(top = 6.dp),
                 )
             }
@@ -282,7 +283,8 @@ private fun SpecialOccurrenceCard(occurrence: SpecialOccurrence, onClick: () -> 
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(DesignTokens.RadiusCard),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface,
+            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
         ),
     ) {
         Column(modifier = Modifier.padding(horizontal = 24.dp, vertical = 20.dp)) {
@@ -292,7 +294,7 @@ private fun SpecialOccurrenceCard(occurrence: SpecialOccurrence, onClick: () -> 
                     fontSize = 18.sp,
                     lineHeight = 22.sp,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -315,7 +317,7 @@ private fun SpecialOccurrenceCard(occurrence: SpecialOccurrence, onClick: () -> 
                 fontSize = 15.sp,
                 lineHeight = 20.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.75f),
                 modifier = Modifier.padding(top = 8.dp),
             )
         }
@@ -331,7 +333,8 @@ internal fun EventCard(event: CalendarEvent, onEventClick: (CalendarEvent) -> Un
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(DesignTokens.RadiusCard),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface,
+            containerColor = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
         ),
     ) {
         Column(modifier = Modifier.padding(horizontal = 24.dp, vertical = 20.dp)) {
@@ -340,7 +343,7 @@ internal fun EventCard(event: CalendarEvent, onEventClick: (CalendarEvent) -> Un
                 fontSize = 18.sp,
                 lineHeight = 22.sp,
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -349,14 +352,14 @@ internal fun EventCard(event: CalendarEvent, onEventClick: (CalendarEvent) -> Un
                 fontSize = 15.sp,
                 lineHeight = 20.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f),
                 modifier = Modifier.padding(top = 8.dp),
             )
             if (!event.location.isNullOrBlank()) {
                 Text(
                     event.location,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f),
                     modifier = Modifier.padding(top = 4.dp),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

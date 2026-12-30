@@ -27,11 +27,11 @@ object DesignTokens {
     /** 连续列表项靠分组与分隔线，而不是每项独立大卡片。 */
     val ListItemGap = Space2
 
-    // 圆角：主卡片 20–24、次级容器 14–16、按钮/标签 12。
-    val RadiusChip = Space3
-    val RadiusContainer = Space4
-    val RadiusCard = Space5
-    val RadiusSheet = Space6
+    // MD3E 大圆角：主卡片 28、次级容器 20、按钮/标签 16、底页 32。
+    val RadiusChip = Space4
+    val RadiusContainer = Space5
+    val RadiusCard = 28.dp
+    val RadiusSheet = 32.dp
 
     /** 日期格、顶栏图标、菜单入口等主要触控目标下限。 */
     val MinTouchTarget = 48.dp
@@ -43,8 +43,8 @@ object DesignTokens {
     const val NavigationDurationMs = 300
 
     // 排版：页面标题 24–28sp，避免小屏被大标题挤压。
-    const val TitleMaxSp = 28
-    const val TitleMinSp = 22
+    const val TitleMaxSp = 30
+    const val TitleMinSp = 24
 }
 
 /** 首页月历折叠的度量：由窗口高度与字体缩放推导，常规机型保持原版 426dp/66dp。 */

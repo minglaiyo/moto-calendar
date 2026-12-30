@@ -23,7 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.Button
-import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -593,20 +593,20 @@ fun HomeScreen(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = {
             SnackbarHost(snackbarHostState) { data ->
-                Snackbar(snackbarData = data, shape = RoundedCornerShape(16.dp))
+                Snackbar(snackbarData = data, shape = RoundedCornerShape(20.dp))
             }
         },
         floatingActionButton = {
             // 「+」直接进统一新建页，类型在页内选，不先弹菜单分流。
-            FloatingActionButton(
+            // MD3E 扩展 FAB：「＋ 新建」胶囊，primary 实底。
+            ExtendedFloatingActionButton(
                 onClick = { openEditorNew() },
                 containerColor = CalendarColors.fab,
                 contentColor = CalendarColors.onFab,
-                shape = RoundedCornerShape(22.dp),
-                modifier = Modifier.size(72.dp),
-            ) {
-                Icon(Icons.Filled.Add, contentDescription = "新建")
-            }
+                shape = RoundedCornerShape(20.dp),
+                icon = { Icon(Icons.Filled.Add, contentDescription = null) },
+                text = { Text("新建", fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold) },
+            )
         },
     ) { padding ->
         Column(

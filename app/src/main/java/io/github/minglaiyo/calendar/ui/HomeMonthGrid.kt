@@ -114,7 +114,7 @@ internal fun TopBar(
             DropdownMenu(
                 expanded = menuOpen,
                 onDismissRequest = { menuOpen = false },
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(20.dp),
             ) {
                 if (viewMode != CalendarViewMode.MONTH) {
                     DropdownMenuItem(
@@ -382,7 +382,7 @@ internal fun DayCell(
         if (hasSpecials) append("，有生日纪念")
     }
 
-    val cellShape = RoundedCornerShape(14.dp)
+    val cellShape = RoundedCornerShape(18.dp)
     Box(modifier = modifier) {
     Column(
         modifier = Modifier
@@ -394,7 +394,8 @@ internal fun DayCell(
             // 选中日圆角框外会留一圈方形底色（真机截图 29 日）。
             .clip(cellShape)
             .then(
-                if (isSelected) {
+                // 选中即今天只显示今天实心圆，不叠选中胶囊底（两个形状叠一起丑）。
+                if (isSelected && !isToday) {
                     Modifier
                         .background(
                             color = if (dark) {
@@ -403,15 +404,6 @@ internal fun DayCell(
                                 CalendarColors.selectedFill
                             },
                             shape = cellShape,
-                        )
-                        .border(
-                            1.dp,
-                            if (dark) {
-                                CalendarColors.selectedBorderDark
-                            } else {
-                                CalendarColors.selectedBorder
-                            },
-                            cellShape,
                         )
                 } else {
                     Modifier
@@ -430,13 +422,28 @@ internal fun DayCell(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Text(
-            text = date.dayOfMonth.toString(),
-            fontSize = 20.sp,
-            lineHeight = 22.sp,
-            fontWeight = if (isToday) FontWeight.Bold else FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
+        // MD3E：今天实心圆（primary/onPrimary），其余日期纯文字。
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(
+                    if (isToday) MaterialTheme.colorScheme.primary else Color.Transparent,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = date.dayOfMonth.toString(),
+                fontSize = 18.sp,
+                lineHeight = 20.sp,
+                fontWeight = if (isToday) FontWeight.Bold else FontWeight.Medium,
+                color = if (isToday) {
+                    MaterialTheme.colorScheme.onPrimary
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+            )
+        }
         Text(
             // 小字优先级：农历节日 > 节气 > 农历日；开关关掉的来源不显示。
             text = cellLabel,

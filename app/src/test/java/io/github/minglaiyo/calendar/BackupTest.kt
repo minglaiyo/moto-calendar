@@ -8,6 +8,7 @@ import io.github.minglaiyo.calendar.domain.SpecialDay
 import io.github.minglaiyo.calendar.domain.SpecialKind
 import java.time.DayOfWeek
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -113,9 +114,11 @@ class BackupTest {
         assertNull(Backup.decode(withSettingsField(2, "2")))
         assertNull(Backup.decode(withSettingsField(10, "yes")))
         assertNull(Backup.decode(withSettingsField(11, "")))
-        // 数值：不在可选档位/越界/非整数一律拒，不回退默认值。
-        assertNull(Backup.decode(withSettingsField(7, "7")))
-        assertNull(Backup.decode(withSettingsField(7, "9999")))
+        // 数值：自定义分钟允许 0..30 天，越界/非整数一律拒，不回退默认值。
+        assertNotNull(Backup.decode(withSettingsField(7, "7")))
+        assertNotNull(Backup.decode(withSettingsField(7, "9999")))
+        assertNull(Backup.decode(withSettingsField(7, "99999")))
+        assertNull(Backup.decode(withSettingsField(7, "-2")))
         assertNull(Backup.decode(withSettingsField(7, "abc")))
         assertNull(Backup.decode(withSettingsField(8, "31")))
         assertNull(Backup.decode(withSettingsField(8, "-1")))

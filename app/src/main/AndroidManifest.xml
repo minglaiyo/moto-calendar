@@ -37,6 +37,24 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.APP_CALENDAR" />
             </intent-filter>
+            <!-- 第三方 App「添加到日历」：标准 INSERT + vnd.android.cursor.item/event，
+                 带上 begin/end/allDay/title 时预填新建页。 -->
+            <intent-filter>
+                <action android:name="android.intent.action.INSERT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="vnd.android.cursor.item/event" />
+            </intent-filter>
+        </activity>
+
+        <!-- 添加小部件时的实例级配置页（桌面以 APPWIDGET_CONFIGURE 调起）。 -->
+        <activity
+            android:name=".widget.WidgetConfigActivity"
+            android:exported="true"
+            android:theme="@style/Theme.MotoCalendar"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
         </activity>
 
         <!-- 生日/纪念日/倒计时闹钟触发与开机重排（阶段 3）。 -->
@@ -125,6 +143,18 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/widget_countdown_info" />
+        </receiver>
+        <!-- 黄历小部件：大日期 + 农历/节气/干支 + 宜忌 + 月相。 -->
+        <receiver
+            android:name=".widget.AlmanacWidgetProvider"
+            android:exported="false"
+            android:label="黄历">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_almanac_info" />
         </receiver>
     </application>
 

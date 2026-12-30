@@ -26,8 +26,30 @@ class AppSettingsTest {
             specialRemindDaysBefore = 99,
             specialRemindMinuteOfDay = 99999,
         ).sanitized()
-        assertEquals(15, settings.defaultReminderMinutes)
+        // 自定义分钟已放开：7 分钟是合法值，不再是非法档位回退到 15。
+        assertEquals(7, settings.defaultReminderMinutes)
         assertEquals(30, settings.specialRemindDaysBefore)
         assertEquals(24 * 60 - 1, settings.specialRemindMinuteOfDay)
+    }
+
+    @Test
+    fun sanitizedAllowsCustomReminderMinutesAndClampsExtremes() {
+        assertEquals(
+            45,
+            AppSettings(defaultReminderMinutes = 45).sanitized().defaultReminderMinutes,
+        )
+        assertEquals(
+            -1,
+            AppSettings(defaultReminderMinutes = -1).sanitized().defaultReminderMinutes,
+        )
+        assertEquals(
+            60 * 24 * 30,
+            AppSettings(defaultReminderMinutes = Int.MAX_VALUE)
+                .sanitized().defaultReminderMinutes,
+        )
+        assertEquals(
+            0,
+            AppSettings(defaultReminderMinutes = -99).sanitized().defaultReminderMinutes,
+        )
     }
 }

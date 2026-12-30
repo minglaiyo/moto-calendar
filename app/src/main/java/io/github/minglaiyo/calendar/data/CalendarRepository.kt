@@ -192,6 +192,11 @@ class CalendarRepository(private val context: Context) {
                         },
                         color = colorOrNull(displayColorIndex)
                             ?: colorOrNull(eventColorIndex),
+                        calendarId = if (calendarIdIndex >= 0 && !cursor.isNull(calendarIdIndex)) {
+                            cursor.getLong(calendarIdIndex)
+                        } else {
+                            null
+                        },
                     )
                 }
             }

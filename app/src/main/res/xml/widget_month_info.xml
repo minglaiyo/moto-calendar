@@ -9,5 +9,6 @@
     android:updatePeriodMillis="1800000"
     android:initialLayout="@layout/widget_root"
     android:description="@string/widget_month_description"
+    android:configure="io.github.minglaiyo.calendar.widget.WidgetConfigActivity"
     android:resizeMode="horizontal|vertical"
     android:widgetCategory="home_screen" />

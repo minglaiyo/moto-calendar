@@ -267,4 +267,48 @@ object Almanac {
         val longitude = meanLongitude + center - 0.00569 - 0.00478 * sin(omega)
         return longitude - 360.0 * floor(longitude / 360.0)
     }
+
+    /** 十二时辰黄黑道：时辰名、时刻、值神与是否黄道吉时。 */
+    data class HourLuck(
+        val name: String,
+        val range: String,
+        val god: String,
+        val isLucky: Boolean,
+    )
+
+    private val hourRanges = listOf(
+        "23:00–01:00", "01:00–03:00", "03:00–05:00", "05:00–07:00",
+        "07:00–09:00", "09:00–11:00", "11:00–13:00", "13:00–15:00",
+        "15:00–17:00", "17:00–19:00", "19:00–21:00", "21:00–23:00",
+    )
+
+    /**
+     * 时辰吉凶：按日支起青龙（子午日起申、丑未起戌、寅申起子、
+     * 卯酉起寅、辰戌起辰、巳亥起午），十二值神顺行十二时辰。
+     * 青龙/明堂/金匮/天德/玉堂/司命为黄道吉时，其余为黑道。
+     */
+    fun hourLuck(date: LocalDate): List<HourLuck> {
+        val dayBranch = Math.floorMod(dayIndex(date), 12)
+        val qinglongBranch = when (dayBranch % 6) {
+            0 -> 8
+            1 -> 10
+            2 -> 0
+            3 -> 2
+            4 -> 4
+            else -> 6
+        }
+        return branches.mapIndexed { branch, name ->
+            val god = huangheiNames[Math.floorMod(branch - qinglongBranch, 12)]
+            HourLuck(
+                name = "${name}时",
+                range = hourRanges[branch],
+                god = god,
+                isLucky = god in huangdao,
+            )
+        }
+    }
+
+    /** 当日黄道吉时（时辰名），供黄历页与小部件摘要使用。 */
+    fun luckyHours(date: LocalDate): List<String> =
+        hourLuck(date).filter { it.isLucky }.map { it.name }
 }

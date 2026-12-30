@@ -362,18 +362,18 @@ object SpecialDayReminder {
         }
         val manager = appContext.getSystemService(NotificationManager::class.java)
             ?: return false
-        val vibrate = SettingsStore.current(appContext).reminderVibrate
+        val settings = SettingsStore.current(appContext)
+        val vibrate = settings.reminderVibrate
         val channelId = if (vibrate) CHANNEL_ID_VIBRATE else CHANNEL_ID
-        val channel = NotificationChannel(
+        ReminderSound.ensureChannel(
+            appContext,
+            manager,
             channelId,
             if (vibrate) "生日纪念与提醒（振动）" else "生日纪念与提醒",
             NotificationManager.IMPORTANCE_DEFAULT,
+            vibrate,
+            settings,
         )
-        if (vibrate) {
-            channel.enableVibration(true)
-            channel.vibrationPattern = longArrayOf(0, 250, 150, 250)
-        }
-        manager.createNotificationChannel(channel)
         val today = LocalDate.now()
         // 补发时以原触发对应的发生日为参照找那次发生，其余以今天为准。
         val referenceDate = if (catchUpTriggerMillis > 0L) {
@@ -451,6 +451,7 @@ object SpecialDayReminder {
             .setAutoCancel(true)
             .apply {
                 if (vibrate) setVibrate(longArrayOf(0, 250, 150, 250))
+                ReminderSound.decorate(this, settings)
             }
             .setContentIntent(contentIntent)
             .addAction(
@@ -459,6 +460,7 @@ object SpecialDayReminder {
                 snoozePendingIntent(appContext, day.id),
             )
             .build()
+            .also { ReminderSound.applyLoop(it, settings) }
         return try {
             NotificationManagerCompat.from(appContext)
                 .notify(day.id.toInt(), notification)

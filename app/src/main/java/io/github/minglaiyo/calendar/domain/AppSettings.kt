@@ -36,13 +36,18 @@ data class AppSettings(
     val reminderVibrate: Boolean = true,
     /** 系统日程提醒是否由本应用发通知（关掉可避免与其他日历应用重复提醒）。 */
     val eventRemindersEnabled: Boolean = true,
+    /** 自定义提醒音（content URI 字符串）；null = 系统默认通知音。 */
+    val reminderSoundUri: String? = null,
+    /** 提醒音循环播放直到查看通知（Notification.FLAG_INSIST）。 */
+    val reminderSoundLoop: Boolean = false,
 ) {
     fun sanitized(): AppSettings = copy(
-        defaultReminderMinutes = if (defaultReminderMinutes in REMINDER_OPTIONS) {
-            defaultReminderMinutes
-        } else {
-            15
+        // 自定义分钟允许任意 0..30 天的值；-1 保留为「不提醒」。
+        defaultReminderMinutes = when {
+            defaultReminderMinutes == -1 -> -1
+            else -> defaultReminderMinutes.coerceIn(0, 60 * 24 * 30)
         },
+        reminderSoundUri = reminderSoundUri?.takeIf { it.isNotBlank() },
         specialRemindDaysBefore = specialRemindDaysBefore.coerceIn(0, 30),
         specialRemindMinuteOfDay = specialRemindMinuteOfDay.coerceIn(0, 24 * 60 - 1),
     )

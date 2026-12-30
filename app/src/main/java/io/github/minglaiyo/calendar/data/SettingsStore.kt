@@ -58,6 +58,11 @@ object SettingsStore {
                 "event_reminders_enabled",
                 defaults.eventRemindersEnabled,
             ),
+            reminderSoundUri = prefs.getString("reminder_sound_uri", null),
+            reminderSoundLoop = prefs.getBoolean(
+                "reminder_sound_loop",
+                defaults.reminderSoundLoop,
+            ),
         ).sanitized()
         _state.value = settings
         loaded = true
@@ -89,6 +94,8 @@ object SettingsStore {
             .putInt("special_minute_of_day", next.specialRemindMinuteOfDay)
             .putBoolean("reminder_vibrate", next.reminderVibrate)
             .putBoolean("event_reminders_enabled", next.eventRemindersEnabled)
+            .putString("reminder_sound_uri", next.reminderSoundUri)
+            .putBoolean("reminder_sound_loop", next.reminderSoundLoop)
             .apply()
     }
 }

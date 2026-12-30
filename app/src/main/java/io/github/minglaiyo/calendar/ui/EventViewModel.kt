@@ -125,7 +125,11 @@ class EventViewModel(
     }
 
     /** 新建草稿：默认选中日下一整点开始、1 小时，日历选第一个可写的。 */
-    fun prepareNewDraft(date: LocalDate, hour: Int? = null) {
+    fun prepareNewDraft(
+        date: LocalDate,
+        hour: Int? = null,
+        prefill: InsertPrefill? = null,
+    ) {
         clearEditorDraft()
         val gen = ++generation
         loadJob?.cancel()
@@ -152,7 +156,28 @@ class EventViewModel(
                 } else {
                     emptyList()
                 },
-            )
+            ).let { base ->
+                if (prefill == null) {
+                    base
+                } else {
+                    val zone = if (prefill.allDay) {
+                        java.time.ZoneOffset.UTC
+                    } else {
+                        java.time.ZoneId.systemDefault()
+                    }
+                    val prefilledEnd = prefill.endMillis?.let {
+                        java.time.LocalDateTime.ofInstant(
+                            java.time.Instant.ofEpochMilli(it),
+                            zone,
+                        )
+                    }?.takeIf { it.isAfter(base.start) }
+                    base.copy(
+                        title = prefill.title,
+                        allDay = prefill.allDay,
+                        end = prefilledEnd ?: base.end,
+                    )
+                }
+            }
             currentDraft = draft
             savedStateHandle[KEY_DRAFT] = draft.encodeToString()
             _uiState.update {

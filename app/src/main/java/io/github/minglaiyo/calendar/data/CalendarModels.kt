@@ -22,6 +22,8 @@ data class CalendarEvent(
     val description: String? = null,
     /** 事件颜色（ARGB），系统未给时为 null，UI 用主题色兜底。 */
     val color: Int?,
+    /** 所属日历 id（Instances.CALENDAR_ID）；小部件按实例筛选日历时用。 */
+    val calendarId: Long? = null,
 ) {
     /**
      * 事件覆盖的公历日期（跨天展开；结束恰在午夜不占次日）。

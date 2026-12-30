@@ -5,4 +5,5 @@
     <string name="widget_week_description">周历：本周日期与今日日程</string>
     <string name="widget_agenda_description">议程：未来七天日程</string>
     <string name="widget_countdown_description">倒数：倒计时、生日与纪念日剩余天数</string>
+    <string name="widget_almanac_description">黄历：今日农历、宜忌与月相</string>
 </resources>

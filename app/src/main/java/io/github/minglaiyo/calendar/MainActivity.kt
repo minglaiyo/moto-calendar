@@ -2,6 +2,7 @@ package io.github.minglaiyo.calendar
 
 import android.content.Intent
 import android.os.Bundle
+import android.provider.CalendarContract
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -11,9 +12,14 @@ import io.github.minglaiyo.calendar.data.HolidaySync
 import io.github.minglaiyo.calendar.data.SettingsStore
 import io.github.minglaiyo.calendar.reminder.EventReminderActions
 import io.github.minglaiyo.calendar.reminder.SpecialDayReminder
+import io.github.minglaiyo.calendar.ui.ExternalInsert
 import io.github.minglaiyo.calendar.ui.HomeScreen
+import io.github.minglaiyo.calendar.ui.InsertPrefill
 import io.github.minglaiyo.calendar.ui.theme.MotoCalendarTheme
 import io.github.minglaiyo.calendar.widget.WidgetUpdater
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZoneOffset
 
 class MainActivity : ComponentActivity() {
 
@@ -27,6 +33,7 @@ class MainActivity : ComponentActivity() {
         SettingsStore.load(this)
         // 点日程提醒通知进来（冷启动）：关闭该条提醒（标记 dismissed+撤通知）。
         handleEventReminderIntent(intent)
+        handleInsertIntent(intent)
         // 生日/纪念/倒计时闹钟全量重排（覆盖系统清理/时区变化等情况）、
         // 小部件刷新、联网版节假日同步排程都放后台线程，不拖慢首帧。
         val appContext = applicationContext
@@ -61,6 +68,30 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         // 点日程提醒通知进来（已有实例）：同样关闭该条提醒。
         handleEventReminderIntent(intent)
+        handleInsertIntent(intent)
+    }
+
+    /**
+     * 第三方 App「添加到日历」：读标准 beginTime/endTime/allDay 与标题，
+     * 暂存给首页预填新建页。处理完把 action 改回 MAIN，防止重建时重复进入。
+     */
+    private fun handleInsertIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_INSERT) return
+        val begin = intent.getLongExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, -1L)
+        val end = intent.getLongExtra(CalendarContract.EXTRA_EVENT_END_TIME, -1L)
+        val allDay = intent.getBooleanExtra(CalendarContract.EXTRA_EVENT_ALL_DAY, false)
+        val zone = if (allDay) ZoneOffset.UTC else ZoneId.systemDefault()
+        val start = if (begin > 0) Instant.ofEpochMilli(begin).atZone(zone) else null
+        ExternalInsert.offer(InsertPrefill(
+            date = start?.toLocalDate(),
+            hour = if (allDay) null else start?.hour,
+            allDay = allDay,
+            title = intent.getStringExtra(Intent.EXTRA_TITLE)
+                ?: intent.getStringExtra(Intent.EXTRA_SUBJECT)
+                ?: "",
+            endMillis = end.takeIf { it > 0 },
+        ))
+        intent.action = Intent.ACTION_MAIN
     }
 
     /**

@@ -44,7 +44,7 @@ object Backup {
      * 避免坏文件悄悄覆盖现有设置与特殊日。
      * settings 行兼容旧 11 段（无 eventRemindersEnabled，按默认 true）
      * 与新 12 段；枚举须为合法名、flag 只认 0/1、
-     * defaultReminderMinutes 须在可选档位内、提前天数 0..30、
+     * defaultReminderMinutes 为 -1 或 0..30 天（允许自定义分钟）、提前天数 0..30、
      * 提醒时刻 0..1439；special-days 每行走 [SpecialDays.decodeStrict]。
      * encode 恒以换行结尾且 special-days 段至少一行（空表为空行），
      * 缺了视为截断拒绝。
@@ -79,7 +79,7 @@ object Backup {
             firstDayOfWeek = DayOfWeek.entries.firstOrNull { it.name == parts[6] }
                 ?: return null,
             defaultReminderMinutes = strictInt(7)
-                ?.takeIf { it in AppSettings.REMINDER_OPTIONS }
+                ?.takeIf { it == -1 || it in 0..(60 * 24 * 30) }
                 ?: return null,
             specialRemindDaysBefore = strictInt(8)?.takeIf { it in 0..30 }
                 ?: return null,

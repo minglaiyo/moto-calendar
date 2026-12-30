@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.sp
 import io.github.minglaiyo.calendar.domain.Almanac
 import io.github.minglaiyo.calendar.domain.CalendarDates
 import io.github.minglaiyo.calendar.domain.Holidays
+import io.github.minglaiyo.calendar.domain.MoonPhase
 import io.github.minglaiyo.calendar.lunar.LunarCalendar
 import io.github.minglaiyo.calendar.ui.theme.CalendarColors
 import io.github.minglaiyo.calendar.ui.theme.LocalIsDark
@@ -308,8 +309,59 @@ private fun AlmanacPage(
             )
         }
 
+        // 月相与十二时辰（本地推算，不依赖网络/订阅数据）。
+        AlmanacCard {
+            val phase = MoonPhase.of(date)
+            AlmanacInfoRow("月相", "${phase.label} · 月面照亮 ${phase.illuminationPercent}%")
+            AlmanacInfoRow("黄道吉时", Almanac.luckyHours(date).joinToString("、"))
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = 10.dp),
+                color = MaterialTheme.colorScheme.outlineVariant,
+            )
+            Text(
+                "十二时辰 · 黄黑道",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            for (hour in Almanac.hourLuck(date)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        hour.name,
+                        fontSize = 14.sp,
+                        modifier = Modifier.width(60.dp),
+                        color = if (hour.isLucky) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                    )
+                    Text(
+                        hour.range,
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        hour.god + if (hour.isLucky) " 吉" else "",
+                        fontSize = 13.sp,
+                        color = if (hour.isLucky) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
+            }
+        }
+
         Text(
-            "宜忌按建除十二神传统口径推算，各家通书说法不一，仅作民俗参考。",
+            "宜忌按建除十二神传统口径推算，月相为平均朔望月近似，各家通书说法不一，仅作民俗参考。",
             fontSize = 13.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 4.dp),

@@ -2,6 +2,7 @@ package io.github.minglaiyo.calendar.widget
 
 import android.Manifest
 import android.app.PendingIntent
+import android.graphics.Color
 import android.app.job.JobInfo
 import android.app.job.JobParameters
 import android.app.job.JobScheduler
@@ -16,13 +17,16 @@ import android.provider.CalendarContract
 import android.util.TypedValue
 import android.widget.RemoteViews
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.toColorInt
 import io.github.minglaiyo.calendar.MainActivity
 import io.github.minglaiyo.calendar.R
 import io.github.minglaiyo.calendar.data.CalendarEvent
 import io.github.minglaiyo.calendar.data.CalendarRepository
 import io.github.minglaiyo.calendar.data.SettingsStore
 import io.github.minglaiyo.calendar.data.SpecialDayRepository
+import io.github.minglaiyo.calendar.domain.Almanac
 import io.github.minglaiyo.calendar.domain.AppSettings
+import io.github.minglaiyo.calendar.domain.MoonPhase
 import io.github.minglaiyo.calendar.domain.CalendarDates
 import io.github.minglaiyo.calendar.domain.Holidays
 import io.github.minglaiyo.calendar.domain.SpecialKind
@@ -35,7 +39,7 @@ import java.time.YearMonth
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 
-enum class WidgetKind { MONTH, WEEK, AGENDA, COUNTDOWN }
+enum class WidgetKind { MONTH, WEEK, AGENDA, COUNTDOWN, ALMANAC }
 
 /** 月历小部件（4x4）：整月网格 + 农历小字 + 事件点，今天圆角框。 */
 class MonthWidgetProvider : BaseWidgetProvider(WidgetKind.MONTH)
@@ -48,6 +52,9 @@ class AgendaWidgetProvider : BaseWidgetProvider(WidgetKind.AGENDA)
 
 /** 倒数小部件（4x2）：最近的三条倒计时/生日/纪念日与剩余天数。 */
 class CountdownWidgetProvider : BaseWidgetProvider(WidgetKind.COUNTDOWN)
+
+/** 黄历小部件（4x2）：大日期、农历/节气/干支、宜忌圆标与月相。 */
+class AlmanacWidgetProvider : BaseWidgetProvider(WidgetKind.ALMANAC)
 
 abstract class BaseWidgetProvider(private val kind: WidgetKind) : AppWidgetProvider() {
     override fun onUpdate(
@@ -62,7 +69,7 @@ abstract class BaseWidgetProvider(private val kind: WidgetKind) : AppWidgetProvi
             try {
                 for (id in appWidgetIds) {
                     try {
-                        val views = WidgetRenderer.render(context, kind)
+                        val views = WidgetRenderer.render(context, kind, id)
                         appWidgetManager.updateAppWidget(id, views)
                     } catch (_: Exception) {
                         // 保留上一帧内容，等下次刷新/周期更新再试。
@@ -74,6 +81,10 @@ abstract class BaseWidgetProvider(private val kind: WidgetKind) : AppWidgetProvi
                 pending.finish()
             }
         }.start()
+    }
+
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        for (id in appWidgetIds) WidgetConfigStore.remove(context, id)
     }
 }
 
@@ -98,6 +109,7 @@ object WidgetUpdater {
                 WeekWidgetProvider::class.java,
                 AgendaWidgetProvider::class.java,
                 CountdownWidgetProvider::class.java,
+                AlmanacWidgetProvider::class.java,
             )
             for (provider in providers) {
                 try {
@@ -177,10 +189,24 @@ class CalendarChangeJobService : JobService() {
 
 object WidgetRenderer {
 
-    fun render(context: Context, kind: WidgetKind): RemoteViews {
+    fun render(
+        context: Context,
+        kind: WidgetKind,
+        widgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID,
+    ): RemoteViews {
         val settings = SettingsStore.current(context)
+        val config = WidgetConfigStore.load(context, widgetId)
         val today = LocalDate.now()
-        val views = RemoteViews(context.packageName, R.layout.widget_root)
+        val rootLayout = if (kind == WidgetKind.ALMANAC) {
+            R.layout.widget_almanac
+        } else {
+            R.layout.widget_root
+        }
+        val views = RemoteViews(context.packageName, rootLayout)
+        // 实例级不透明度：作用于整张卡片（含文字），壁纸对比度由用户自定。
+        if (config.alpha < 100) {
+            views.setFloat(R.id.widget_root, "setAlpha", config.alpha / 100f)
+        }
         // 桌面可能复用已有视图：先清空容器再 addView，
         // 否则新行追加在旧行后面，超出部分被裁掉、内容不更新。
         // 本文件所有顶层 addView 都进 widget_container（行内 cell 进
@@ -204,13 +230,14 @@ object WidgetRenderer {
         ) == PackageManager.PERMISSION_GRANTED
 
         when (kind) {
-            WidgetKind.MONTH -> renderMonth(context, views, settings, today, repository)
-            WidgetKind.WEEK -> renderWeek(context, views, settings, today, repository)
-            WidgetKind.AGENDA -> renderAgenda(context, views, settings, today, repository)
-            WidgetKind.COUNTDOWN -> renderCountdown(context, views, today)
+            WidgetKind.MONTH -> renderMonth(context, views, settings, config, today, repository)
+            WidgetKind.WEEK -> renderWeek(context, views, settings, config, today, repository)
+            WidgetKind.AGENDA -> renderAgenda(context, views, settings, config, today, repository)
+            WidgetKind.COUNTDOWN -> renderCountdown(context, views, config, today)
+            WidgetKind.ALMANAC -> renderAlmanac(context, views, settings, today)
         }
-        // 倒数小部件只读本地特殊日数据，不依赖日历权限。
-        if (!hasPermission && kind != WidgetKind.COUNTDOWN) {
+        // 倒数/黄历小部件只读本地数据，不依赖日历权限。
+        if (!hasPermission && kind != WidgetKind.COUNTDOWN && kind != WidgetKind.ALMANAC) {
             views.addView(
                 R.id.widget_container,
                 line(context, "未授权日历，点开应用授权", secondary = true),
@@ -223,6 +250,7 @@ object WidgetRenderer {
         context: Context,
         views: RemoteViews,
         settings: AppSettings,
+        config: WidgetConfig,
         today: LocalDate,
         repository: CalendarRepository,
     ) {
@@ -231,6 +259,7 @@ object WidgetRenderer {
         views.setTextViewText(R.id.widget_subtitle, subtitle(settings, today))
         val grid = CalendarDates.monthGrid(month, settings.firstDayOfWeek)
         val eventDates = repository.queryEvents(grid.first(), grid.last())
+            .filter(config::accepts)
             .flatMap { it.dates(windowStart = grid.first(), windowEnd = grid.last()) }
             .toSet()
         val specialDates = specialOccurrences(context, grid.first(), grid.last())
@@ -292,6 +321,7 @@ object WidgetRenderer {
         context: Context,
         views: RemoteViews,
         settings: AppSettings,
+        config: WidgetConfig,
         today: LocalDate,
         repository: CalendarRepository,
     ) {
@@ -302,7 +332,7 @@ object WidgetRenderer {
                 "${week.last().monthValue}月${week.last().dayOfMonth}日",
         )
         views.setTextViewText(R.id.widget_subtitle, subtitle(settings, today))
-        val events = repository.queryEvents(week.first(), week.last())
+        val events = repository.queryEvents(week.first(), week.last()).filter(config::accepts)
         val eventDates = events.flatMap {
             it.dates(windowStart = week.first(), windowEnd = week.last())
         }.toSet()
@@ -356,7 +386,7 @@ object WidgetRenderer {
                 compareByDescending<CalendarEvent> { it.allDay }
                     .thenBy { it.beginMillis },
             )
-        val lines = todayLines(context, today, todayEvents, maxLines = 3)
+        val lines = todayLines(context, config, today, todayEvents, maxLines = 3)
         if (lines.isEmpty()) {
             views.addView(R.id.widget_container, line(context, "今日暂无日程", secondary = true))
         } else {
@@ -368,6 +398,7 @@ object WidgetRenderer {
         context: Context,
         views: RemoteViews,
         settings: AppSettings,
+        config: WidgetConfig,
         today: LocalDate,
         repository: CalendarRepository,
     ) {
@@ -378,38 +409,47 @@ object WidgetRenderer {
         )
         views.setTextViewText(R.id.widget_subtitle, subtitle(settings, today))
         val to = today.plusDays(6)
-        val events = repository.queryEvents(today, to)
+        val events = repository.queryEvents(today, to).filter(config::accepts)
         val specials = specialOccurrences(context, today, to)
         // 生日/纪念/提醒与日程混排：统一按日期时刻排序后截前 6 行，
         // 不再特殊日整段排在日程前面。
-        val entries = mutableListOf<Triple<Long, Int, String>>()
+        val entries = mutableListOf<WidgetLine>()
         for (occurrence in specials) {
             val years = SpecialDays.yearsLabel(occurrence)
-            entries += Triple(
-                specialSortMillis(occurrence),
-                0,
-                "${datePrefix(occurrence.date, today)} " +
-                    "${occurrence.day.name} ${SpecialDays.kindLabel(occurrence.day.kind)}" +
+            val prefix = datePrefix(occurrence.date, today)
+            val kind = SpecialDays.kindLabel(occurrence.day.kind)
+            entries += WidgetLine(
+                sort = specialSortMillis(occurrence),
+                type = 0,
+                text = "$prefix ${occurrence.day.name} $kind" +
                     if (years.isNotBlank()) " · $years" else "",
+                title = occurrence.day.name,
+                sub = listOf(prefix, kind, years).filter { it.isNotBlank() }.joinToString(" · "),
+                color = CARD_COLORS[3],
             )
         }
-        for (event in events) {
+        for ((index, event) in events.withIndex()) {
             val firstDate = event.dates(windowStart = today, windowEnd = to)
                 .firstOrNull { !it.isBefore(today) } ?: continue
-            entries += Triple(
-                eventSortMillis(event, firstDate),
-                1,
-                "${datePrefix(firstDate, today)} ${timeLabel(event)} ${event.title}",
+            val prefix = datePrefix(firstDate, today)
+            val time = timeLabel(event)
+            entries += WidgetLine(
+                sort = eventSortMillis(event, firstDate),
+                type = 1,
+                text = "$prefix $time ${event.title}",
+                title = event.title,
+                sub = "$prefix $time",
+                color = cardColor(event, index, config),
             )
         }
         val lines = entries
             .sortedWith(
-                compareBy<Triple<Long, Int, String>> { it.first }
-                    .thenBy { it.second }
-                    .thenBy { it.third },
+                compareBy<WidgetLine> { it.sort }
+                    .thenBy { it.type }
+                    .thenBy { it.title },
             )
             .take(6)
-            .map { line(context, it.third) }
+            .map { it.views(context, config) }
         if (lines.isEmpty()) {
             views.addView(
                 R.id.widget_container,
@@ -423,6 +463,7 @@ object WidgetRenderer {
     private fun renderCountdown(
         context: Context,
         views: RemoteViews,
+        config: WidgetConfig,
         today: LocalDate,
     ) {
         views.setTextViewText(R.id.widget_title, "倒数日")
@@ -456,7 +497,8 @@ object WidgetRenderer {
             )
             return
         }
-        for ((occurrence, left) in entries.take(3)) {
+        for ((index, entry) in entries.take(3).withIndex()) {
+            val (occurrence, left) = entry
             val prefix = if (left == 0L) {
                 "今天"
             } else {
@@ -464,47 +506,64 @@ object WidgetRenderer {
             }
             val leftText = if (left == 0L) "就是今天" else "还有 $left 天"
             val years = SpecialDays.yearsLabel(occurrence)
-            views.addView(
-                R.id.widget_container,
-                line(
+            val text = "$prefix  ${occurrence.day.name} · $leftText" +
+                if (years.isBlank()) "" else " · $years"
+            val row = if (config.style == WidgetStyle.CARD) {
+                card(
                     context,
-                    "$prefix  ${occurrence.day.name} · $leftText" +
-                        if (years.isBlank()) "" else " · $years",
-                ),
-            )
+                    config,
+                    title = occurrence.day.name,
+                    sub = listOf(prefix, years, leftText)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" · "),
+                    value = if (left == 0L) "0" else left.toString(),
+                    color = CARD_COLORS[index % CARD_COLORS.size],
+                )
+            } else {
+                line(context, text)
+            }
+            views.addView(R.id.widget_container, row)
         }
     }
 
     private fun todayLines(
         context: Context,
+        config: WidgetConfig,
         today: LocalDate,
         events: List<CalendarEvent>,
         maxLines: Int,
     ): List<RemoteViews> {
         // 与议程组件同口径：特殊日与今日日程按时刻混排。
-        val entries = mutableListOf<Triple<Long, Int, String>>()
+        val entries = mutableListOf<WidgetLine>()
         for (occurrence in specialOccurrences(context, today, today)) {
-            entries += Triple(
-                specialSortMillis(occurrence),
-                0,
-                "${occurrence.day.name} ${SpecialDays.kindLabel(occurrence.day.kind)}",
+            val kind = SpecialDays.kindLabel(occurrence.day.kind)
+            entries += WidgetLine(
+                sort = specialSortMillis(occurrence),
+                type = 0,
+                text = "${occurrence.day.name} $kind",
+                title = occurrence.day.name,
+                sub = kind,
+                color = CARD_COLORS[3],
             )
         }
-        for (event in events) {
-            entries += Triple(
-                eventSortMillis(event, today),
-                1,
-                "${timeLabel(event)} ${event.title}",
+        for ((index, event) in events.withIndex()) {
+            entries += WidgetLine(
+                sort = eventSortMillis(event, today),
+                type = 1,
+                text = "${timeLabel(event)} ${event.title}",
+                title = event.title,
+                sub = timeLabel(event),
+                color = cardColor(event, index, config),
             )
         }
         return entries
             .sortedWith(
-                compareBy<Triple<Long, Int, String>> { it.first }
-                    .thenBy { it.second }
-                    .thenBy { it.third },
+                compareBy<WidgetLine> { it.sort }
+                    .thenBy { it.type }
+                    .thenBy { it.title },
             )
             .take(maxLines)
-            .map { line(context, it.third) }
+            .map { it.views(context, config) }
     }
 
     /**
@@ -609,6 +668,125 @@ object WidgetRenderer {
             )
         }
         return views
+    }
+
+    /** 卡片染色的备用色板（事件/日历没给颜色时轮换，参照 GKUICalendar 绿蓝黄）。 */
+    private val CARD_COLORS = intArrayOf(
+        "#2E7D32".toColorInt(),
+        "#1565C0".toColorInt(),
+        "#F9A825".toColorInt(),
+        "#6A1B9A".toColorInt(),
+        "#00838F".toColorInt(),
+    )
+    private val CARD_FALLBACK = "#1565C0".toColorInt()
+
+    /** 一条可渲染成经典文本行或彩色卡片的日程/特殊日。 */
+    private data class WidgetLine(
+        val sort: Long,
+        val type: Int,
+        val text: String,
+        val title: String,
+        val sub: String,
+        val value: String = "",
+        val color: Int? = null,
+    )
+
+    private fun WidgetLine.views(context: Context, config: WidgetConfig): RemoteViews =
+        if (config.style == WidgetStyle.CARD && color != null) {
+            card(context, config, title, sub, value, color)
+        } else {
+            line(context, text)
+        }
+
+    private fun cardColor(event: CalendarEvent, index: Int, config: WidgetConfig): Int {
+        if (!config.colorful) return CARD_FALLBACK
+        val raw = event.color
+        return if (raw != null) {
+            Color.argb(255, Color.red(raw), Color.green(raw), Color.blue(raw))
+        } else {
+            CARD_COLORS[index % CARD_COLORS.size]
+        }
+    }
+
+    /** 彩色圆角胶囊：setColorFilter 只染 shape 本身，圆角不丢。 */
+    private fun card(
+        context: Context,
+        config: WidgetConfig,
+        title: String,
+        sub: String,
+        value: String,
+        color: Int,
+    ): RemoteViews {
+        val views = RemoteViews(context.packageName, R.layout.widget_card_row)
+        views.setInt(
+            R.id.widget_card_bg,
+            "setColorFilter",
+            if (config.colorful) color else CARD_FALLBACK,
+        )
+        views.setTextViewText(R.id.widget_card_title, title)
+        views.setTextViewText(R.id.widget_card_sub, sub)
+        views.setTextViewText(R.id.widget_card_value, value)
+        return views
+    }
+
+    private fun yijiRow(
+        context: Context,
+        badge: String,
+        items: List<String>,
+        badgeRes: Int,
+    ): RemoteViews {
+        val views = RemoteViews(context.packageName, R.layout.widget_yiji_row)
+        views.setTextViewText(R.id.widget_yiji_badge, badge)
+        views.setInt(R.id.widget_yiji_badge, "setBackgroundResource", badgeRes)
+        views.setTextViewText(R.id.widget_yiji_text, items.joinToString(" "))
+        return views
+    }
+
+    /**
+     * 黄历小部件（参照 GKUICalendar 黄历卡片）：大日期 + 农历/星期节气/干支，
+     * 宜/忌圆标与词条，底部一行月相与吉时。
+     */
+    private fun renderAlmanac(
+        context: Context,
+        views: RemoteViews,
+        settings: AppSettings,
+        today: LocalDate,
+    ) {
+        val lunar = LunarCalendar.from(today)
+        val day = Almanac.of(today)
+        val phase = MoonPhase.of(today)
+        views.setTextViewText(R.id.widget_almanac_day, today.dayOfMonth.toString())
+        views.setTextViewText(
+            R.id.widget_almanac_lunar,
+            if (settings.showLunar) {
+                "农历${LunarCalendar.monthName(lunar.month, lunar.isLeapMonth)}" +
+                    LunarCalendar.dayName(lunar.day)
+            } else {
+                "${today.year}年${today.monthValue}月"
+            },
+        )
+        views.setTextViewText(
+            R.id.widget_almanac_week,
+            "周${CalendarDates.weekdayName(today.dayOfWeek)}" +
+                (day.solarTerm?.let { " · $it" } ?: ""),
+        )
+        views.setTextViewText(
+            R.id.widget_almanac_pillar,
+            "${day.yearPillar}年 ${day.monthPillar}月 ${day.dayPillar}日",
+        )
+        views.addView(
+            R.id.widget_container,
+            yijiRow(context, "宜", day.yi, R.drawable.widget_yi_badge),
+        )
+        views.addView(
+            R.id.widget_container,
+            yijiRow(context, "忌", day.ji, R.drawable.widget_ji_badge),
+        )
+        views.setTextViewText(
+            R.id.widget_almanac_moon,
+            "${phase.label} · 照亮 ${phase.illuminationPercent}%" +
+                " · 吉时 ${Almanac.luckyHours(today).take(3).joinToString("、")}",
+        )
     }
 
     private fun datePrefix(date: LocalDate, today: LocalDate): String = when (date) {

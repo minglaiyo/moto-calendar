@@ -412,18 +412,18 @@ internal object EventReminderActions {
             ?: return false
         // 独立渠道（与特殊日提醒分开，系统设置里可单独关）；
         // 振动/不振动分两渠道，理由同 SpecialDayReminder。
-        val vibrate = SettingsStore.current(context).reminderVibrate
+        val settings = SettingsStore.current(context)
+        val vibrate = settings.reminderVibrate
         val channelId = if (vibrate) CHANNEL_ID_VIBRATE else CHANNEL_ID
-        val channel = NotificationChannel(
+        ReminderSound.ensureChannel(
+            context,
+            manager,
             channelId,
             if (vibrate) "日程提醒（振动）" else "日程提醒",
             NotificationManager.IMPORTANCE_HIGH,
+            vibrate,
+            settings,
         )
-        if (vibrate) {
-            channel.enableVibration(true)
-            channel.vibrationPattern = longArrayOf(0, 250, 150, 250)
-        }
-        manager.createNotificationChannel(channel)
 
         val timeText = timeLabel(alert)
         val contentText = if (alert.location.isNullOrBlank()) {
@@ -455,6 +455,7 @@ internal object EventReminderActions {
             .setAutoCancel(true)
             .apply {
                 if (vibrate) setVibrate(longArrayOf(0, 250, 150, 250))
+                ReminderSound.decorate(this, settings)
             }
             .setContentIntent(openPendingIntent)
             .setDeleteIntent(
@@ -486,6 +487,7 @@ internal object EventReminderActions {
                 ),
             )
             .build()
+            .also { ReminderSound.applyLoop(it, settings) }
         return try {
             NotificationManagerCompat.from(context)
                 .notify(NOTIFICATION_ID_BASE + requestOffset(alert.alertId), notification)

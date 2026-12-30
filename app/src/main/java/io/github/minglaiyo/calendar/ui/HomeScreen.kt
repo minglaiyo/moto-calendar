@@ -158,14 +158,18 @@ fun HomeScreen(
         screen = "specials"
     }
 
-    fun openEditorNew(date: LocalDate = state.selectedDate, hour: Int? = null) {
+    fun openEditorNew(
+        date: LocalDate = state.selectedDate,
+        hour: Int? = null,
+        prefill: InsertPrefill? = null,
+    ) {
         detailEventId = -1L
         detailReturnTo = "home"
         createType = "EVENT"
-        createTitle = ""
+        createTitle = prefill?.title ?: ""
         createEpoch = date.toEpochDay()
         editorSession++
-        eventViewModel.prepareNewDraft(date, hour)
+        eventViewModel.prepareNewDraft(date, hour, prefill)
         screen = "editor"
     }
     // 统一新建页选生日/纪念/倒计时/提醒时的保存：与特殊日列表页同一
@@ -254,6 +258,13 @@ fun HomeScreen(
     // 参数收窄也白做。ViewModel 方法引用同理只记一次。
     val createAtLatest = rememberUpdatedState { date: LocalDate, hour: Int? ->
         createAt(date, hour)
+    }
+    // 第三方 App「添加到日历」：冷启动与 onNewIntent 复用实例都会触发。
+    val externalPrefill by ExternalInsert.pending.collectAsStateWithLifecycle()
+    LaunchedEffect(externalPrefill) {
+        val prefill = externalPrefill ?: return@LaunchedEffect
+        openEditorNew(prefill.date ?: state.selectedDate, prefill.hour, prefill)
+        ExternalInsert.consume()
     }
     val stableCreateAt = remember {
         { date: LocalDate, hour: Int? -> createAtLatest.value(date, hour) }

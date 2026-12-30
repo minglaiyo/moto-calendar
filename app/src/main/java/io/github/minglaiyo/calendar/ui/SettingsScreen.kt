@@ -1,7 +1,10 @@
 package io.github.minglaiyo.calendar.ui
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
+import android.media.RingtoneManager
 import android.content.pm.PackageManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -19,10 +22,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -32,6 +37,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
@@ -46,9 +53,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.minglaiyo.calendar.data.CalendarInfo
@@ -68,6 +77,7 @@ import io.github.minglaiyo.calendar.domain.NightMode
 import io.github.minglaiyo.calendar.domain.SpecialDay
 import io.github.minglaiyo.calendar.domain.firstDayLabel
 import io.github.minglaiyo.calendar.domain.reminderLabel
+import io.github.minglaiyo.calendar.reminder.ReminderSound
 import io.github.minglaiyo.calendar.reminder.SpecialDayReminder
 import io.github.minglaiyo.calendar.widget.WidgetUpdater
 import java.io.File
@@ -121,6 +131,8 @@ fun SettingsScreen(
     var importCalendarId by remember { mutableStateOf<Long?>(null) }
     var busy by remember { mutableStateOf(false) }
     var showSpecialTimePicker by remember { mutableStateOf(false) }
+    var showCustomReminder by remember { mutableStateOf(false) }
+    var customMinutesText by remember { mutableStateOf("") }
     // ics 导入预览（原版导入预览页）：解析后先列出来，确认才落库。
     var pendingIcs by remember { mutableStateOf<List<IcsEvent>?>(null) }
     // 逐行文本导入预览：解析后先列出来，确认才落库。
@@ -167,6 +179,34 @@ fun SettingsScreen(
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { reloadCalendars() }
+
+    // 自定义提醒音：系统铃声选择器（通知音类型），空选中 = 系统默认。
+    val ringtoneLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val picked = result.data?.getParcelableExtra(
+                RingtoneManager.EXTRA_RINGTONE_PICKED_URI,
+                android.net.Uri::class.java,
+            )
+            update { it.copy(reminderSoundUri = picked?.toString()) }
+        }
+    }
+    fun pickRingtone() {
+        val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+            putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_NOTIFICATION)
+            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+            putExtra(
+                RingtoneManager.EXTRA_RINGTONE_DEFAULT_URI,
+                android.provider.Settings.System.DEFAULT_NOTIFICATION_URI,
+            )
+            settings.reminderSoundUri?.let {
+                putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, it.toUri())
+            }
+        }
+        ringtoneLauncher.launch(intent)
+    }
 
     // 日历可见性：先乐观翻开关，落库失败回滚并提示；成功后回调上层刷新事件与小部件。
     fun toggleCalendarVisibility(calendar: CalendarInfo, visible: Boolean) {
@@ -833,6 +873,18 @@ fun SettingsScreen(
                         ),
                         onClick = { showSpecialTimePicker = true },
                     )
+                    OptionRow(
+                        label = "提醒音",
+                        value = ReminderSound.label(context, settings),
+                        onClick = { pickRingtone() },
+                    )
+                    SwitchRow(
+                        label = "提醒音循环播放",
+                        checked = settings.reminderSoundLoop,
+                        onCheckedChange = {
+                            update { s -> s.copy(reminderSoundLoop = it) }
+                        },
+                    )
                     SwitchRow(
                         label = "提醒振动",
                         checked = settings.reminderVibrate,
@@ -1043,6 +1095,34 @@ fun SettingsScreen(
         }
     }
 
+    if (showCustomReminder) {
+        AlertDialog(
+            onDismissRequest = { showCustomReminder = false },
+            title = { Text("自定义默认提醒") },
+            text = {
+                TextField(
+                    value = customMinutesText,
+                    onValueChange = { customMinutesText = it.filter(Char::isDigit).take(6) },
+                    label = { Text("提前分钟数（0 = 准时）") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val minutes = customMinutesText.toIntOrNull()
+                    if (minutes != null) {
+                        update { it.copy(defaultReminderMinutes = minutes) }
+                        showCustomReminder = false
+                    }
+                }) { Text("确定") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCustomReminder = false }) { Text("取消") }
+            },
+        )
+    }
+
     when (choiceDialog) {
         "nightMode" -> ChoiceBottomSheet(
             title = "夜间模式",
@@ -1072,12 +1152,20 @@ fun SettingsScreen(
             title = "新建事件默认提醒",
             options = AppSettings.REMINDER_OPTIONS.map {
                 if (it < 0) "不提醒" else reminderLabel(it)
-            },
+            } + "自定义分钟…",
             selectedIndex = AppSettings.REMINDER_OPTIONS
                 .indexOf(settings.defaultReminderMinutes),
             onDismiss = { choiceDialog = null },
             onPick = { index ->
-                update { it.copy(defaultReminderMinutes = AppSettings.REMINDER_OPTIONS[index]) }
+                if (index == AppSettings.REMINDER_OPTIONS.size) {
+                    customMinutesText = settings.defaultReminderMinutes
+                        .takeIf { it >= 0 }?.toString() ?: ""
+                    showCustomReminder = true
+                } else {
+                    update {
+                        it.copy(defaultReminderMinutes = AppSettings.REMINDER_OPTIONS[index])
+                    }
+                }
                 choiceDialog = null
             },
         )

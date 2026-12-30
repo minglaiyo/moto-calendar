@@ -287,6 +287,14 @@ data class EventDraft(
     val timeZoneId: String? = null,
     /** 复杂事件（RDATE/EXDATE/例外实例）锁定重复编辑，避免改坏系列。 */
     val recurrenceLocked: Boolean = false,
+    /**
+     * 仅此次编辑：非 null 时保存为该系列的例外实例（eventId 为系列 id，
+     * [originalInstanceMillis] 为被改实例的原开始时刻，Provider 口径：
+     * 全天为 UTC 午夜、定时为实例开始毫秒）。重复规则恒为空。
+     */
+    val originalEventId: Long? = null,
+    val originalInstanceMillis: Long? = null,
+    val originalAllDay: Boolean = false,
 ) {
     /** 草稿墙钟时间所在的时区：原时区优先，解析不了回退系统时区。 */
     fun effectiveZone(): ZoneId = parseZoneIdOrNull(timeZoneId) ?: ZoneId.systemDefault()
@@ -342,7 +350,7 @@ fun EventDraft.encodeToString(): String {
                 .encodeToString(value.toByteArray(Charsets.UTF_8))
         }
     return listOf(
-        "1",
+        "2",
         eventId?.toString().orEmpty(),
         calendarId?.toString().orEmpty(),
         b64(title),
@@ -361,6 +369,9 @@ fun EventDraft.encodeToString(): String {
         color?.toString().orEmpty(),
         b64(timeZoneId),
         if (recurrenceLocked) "1" else "0",
+        originalEventId?.toString().orEmpty(),
+        originalInstanceMillis?.toString().orEmpty(),
+        if (originalAllDay) "1" else "0",
     ).joinToString("|")
 }
 
@@ -368,7 +379,10 @@ fun decodeEventDraft(encoded: String?): EventDraft? {
     if (encoded.isNullOrBlank()) return null
     return try {
         val fields = encoded.split('|')
-        if (fields.size != 19 || fields[0] != "1") return null
+        // v1（19 字段，无例外信息）与 v2（22 字段）都认，旧草稿不丢。
+        if (!((fields.size == 19 && fields[0] == "1") ||
+                (fields.size == 22 && fields[0] == "2"))
+        ) return null
         fun unb64(value: String): String? =
             if (value.isEmpty()) {
                 null
@@ -402,6 +416,9 @@ fun decodeEventDraft(encoded: String?): EventDraft? {
             color = fields[16].toIntOrNull(),
             timeZoneId = unb64(fields[17]),
             recurrenceLocked = fields[18] == "1",
+            originalEventId = fields.getOrNull(19)?.toLongOrNull(),
+            originalInstanceMillis = fields.getOrNull(20)?.toLongOrNull(),
+            originalAllDay = fields.getOrNull(21) == "1",
         )
     } catch (_: Exception) {
         null

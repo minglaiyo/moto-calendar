@@ -26,6 +26,8 @@ data class WidgetConfig(
     val style: WidgetStyle = WidgetStyle.CARD,
     /** 是否用日程自身/日历的颜色给卡片染色。 */
     val colorful: Boolean = true,
+    /** 重要日子小部件选定的特殊日 id；null = 自动取最近一条。 */
+    val specialDayId: Long? = null,
 ) {
     fun accepts(event: CalendarEvent): Boolean =
         allCalendars || (event.calendarId != null && event.calendarId in calendarIds)
@@ -53,6 +55,8 @@ object WidgetConfigStore {
                 it.name == prefs.getString(key(id, "style"), null)
             } ?: default.style,
             colorful = prefs.getBoolean(key(id, "colorful"), default.colorful),
+            specialDayId = prefs.getLong(key(id, "special_day_id"), -1L)
+                .takeIf { it > 0 },
         )
     }
 
@@ -69,6 +73,11 @@ object WidgetConfigStore {
                 putInt(key(id, "alpha"), config.alpha.coerceIn(20, 100))
                 putString(key(id, "style"), config.style.name)
                 putBoolean(key(id, "colorful"), config.colorful)
+                if (config.specialDayId != null) {
+                    putLong(key(id, "special_day_id"), config.specialDayId)
+                } else {
+                    remove(key(id, "special_day_id"))
+                }
             }
     }
 
@@ -78,7 +87,7 @@ object WidgetConfigStore {
         val prefs = context.applicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit {
-            for (field in listOf("all_calendars", "calendar_ids", "alpha", "style", "colorful")) {
+            for (field in listOf("all_calendars", "calendar_ids", "alpha", "style", "colorful", "special_day_id")) {
                 remove(key(id, field))
             }
         }

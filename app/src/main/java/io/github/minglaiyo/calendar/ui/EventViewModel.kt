@@ -202,7 +202,12 @@ class EventViewModel(
         onDraftChanged(synced)
     }
 
-    fun prepareEditDraft(eventId: Long) {
+    fun prepareEditDraft(
+        eventId: Long,
+        singleInstance: Boolean = false,
+        instanceBeginMillis: Long = 0L,
+        instanceEndMillis: Long = 0L,
+    ) {
         clearEditorDraft()
         val gen = ++generation
         loadJob?.cancel()
@@ -212,7 +217,11 @@ class EventViewModel(
                 repository.queryEvent(eventId) to repository.queryCalendars()
             }
             if (gen != generation) return@launch
-            val draft = detail?.toDraft()
+            val draft = detail?.toDraft(
+                singleInstance = singleInstance,
+                instanceBeginMillis = instanceBeginMillis,
+                instanceEndMillis = instanceEndMillis,
+            )
             currentDraft = draft
             if (draft != null) {
                 savedStateHandle[KEY_DRAFT] = draft.encodeToString()
@@ -294,6 +303,32 @@ class EventViewModel(
         _uiState.update { it.copy(saving = true, error = null) }
         viewModelScope.launch {
             val deleted = withContext(Dispatchers.IO) { repository.deleteEvent(eventId) }
+            if (gen != generation) return@launch
+            _uiState.update {
+                it.copy(
+                    saving = false,
+                    error = if (!deleted) "删除失败：日历不可写或权限不足" else null,
+                )
+            }
+            if (deleted) onDeleted()
+        }
+    }
+
+    /** 仅此次删除重复事件的一次实例（取消例外），成功回调同 [delete]。 */
+    fun deleteInstance(
+        eventId: Long,
+        instanceBeginMillis: Long,
+        allDay: Boolean,
+        onDeleted: () -> Unit,
+    ) {
+        if (_uiState.value.saving) return
+        val gen = ++generation
+        loadJob?.cancel()
+        _uiState.update { it.copy(saving = true, error = null) }
+        viewModelScope.launch {
+            val deleted = withContext(Dispatchers.IO) {
+                repository.deleteEventInstance(eventId, instanceBeginMillis, allDay)
+            }
             if (gen != generation) return@launch
             _uiState.update {
                 it.copy(

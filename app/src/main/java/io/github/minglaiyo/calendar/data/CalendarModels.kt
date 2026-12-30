@@ -113,18 +113,36 @@ data class EventDetail(
     val hasComplexRecurrence: Boolean = false,
     /** 参会人（只读）；无参会人或 Provider 不给该表时为空。 */
     val attendees: List<EventAttendee> = emptyList(),
+    /** 非 null = 本行本身是某系列的例外实例（仅此次改过的那次）。 */
+    val originalId: Long? = null,
+    val originalInstanceMillis: Long? = null,
+    val originalAllDay: Boolean = false,
 ) {
     val canModify: Boolean get() = calendar?.canModify == true
+    val isExceptionInstance: Boolean get() = originalId != null
 
-    fun toDraft(zone: ZoneId = ZoneId.systemDefault()): EventDraft {
+    /**
+     * 转编辑草稿。[singleInstance] 为 true 时按被点实例的起止生成
+     * 仅此次草稿（重复清空、带例外定位信息）；例外实例本身直接编辑该行。
+     */
+    fun toDraft(
+        zone: ZoneId = ZoneId.systemDefault(),
+        singleInstance: Boolean = false,
+        instanceBeginMillis: Long = startMillis,
+        instanceEndMillis: Long = endMillis,
+    ): EventDraft {
         // 定时事件按原时区读墙钟时间，保存时也按原时区写回，不重新锚定。
         val effectiveZone = if (allDay) {
             ZoneOffset.UTC
         } else {
             parseZoneIdOrNull(timeZoneId) ?: zone
         }
-        val start = Instant.ofEpochMilli(startMillis).atZone(effectiveZone).toLocalDateTime()
-        val end = Instant.ofEpochMilli(endMillis).atZone(effectiveZone).toLocalDateTime()
+        val draftStartMillis = if (singleInstance) instanceBeginMillis else startMillis
+        val draftEndMillis = if (singleInstance) instanceEndMillis else endMillis
+        val start = Instant.ofEpochMilli(draftStartMillis)
+            .atZone(effectiveZone).toLocalDateTime()
+        val end = Instant.ofEpochMilli(draftEndMillis)
+            .atZone(effectiveZone).toLocalDateTime()
         return EventDraft(
             eventId = eventId,
             calendarId = calendarId,
@@ -135,11 +153,24 @@ data class EventDetail(
             start = start,
             // 全天 DTEND 不含最后一天，草稿里 end 存含当天的最后一天。
             end = if (allDay) end.minusDays(1).coerceAtLeast(start) else end,
-            repeat = repeat,
+            repeat = if (singleInstance) RepeatState() else repeat,
             reminders = reminders,
             color = color,
             timeZoneId = timeZoneId,
-            recurrenceLocked = hasComplexRecurrence,
+            // 仅此次草稿时间可改（改的就是这一次）；系列草稿保持复杂锁定。
+            recurrenceLocked = hasComplexRecurrence && !singleInstance &&
+                !isExceptionInstance,
+            originalEventId = if (singleInstance && !isExceptionInstance) {
+                eventId
+            } else {
+                null
+            },
+            originalInstanceMillis = if (singleInstance && !isExceptionInstance) {
+                instanceBeginMillis
+            } else {
+                null
+            },
+            originalAllDay = allDay,
         )
     }
 }

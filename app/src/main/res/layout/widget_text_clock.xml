@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 中文文字时钟：现在是 / 二十一点 / 四十六分（借鉴 AviumUI MoonWidget，Apache-2.0）。 -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_bg"
+    android:gravity="center_vertical"
+    android:orientation="vertical"
+    android:padding="16dp">
+
+    <TextView
+        android:id="@+id/widget_clock_intro"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="现在是"
+        android:textColor="@color/widget_text_secondary"
+        android:textSize="20sp" />
+
+    <TextView
+        android:id="@+id/widget_clock_hour"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:textColor="@color/widget_text"
+        android:textSize="40sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/widget_clock_minute"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:textColor="@color/widget_text"
+        android:textSize="40sp"
+        android:textStyle="bold" />
+</LinearLayout>

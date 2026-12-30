@@ -356,6 +356,8 @@ class CalendarRepository(private val context: Context) {
             CalendarContract.Events.RDATE,
             CalendarContract.Events.EXDATE,
             CalendarContract.Events.ORIGINAL_ID,
+            CalendarContract.Events.ORIGINAL_INSTANCE_TIME,
+            CalendarContract.Events.ORIGINAL_ALL_DAY,
         )
         return try {
             context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
@@ -409,6 +411,13 @@ class CalendarRepository(private val context: Context) {
                     calendar = queryCalendars().firstOrNull { it.id == calendarId },
                     hasComplexRecurrence = hasComplexRecurrence,
                     attendees = queryAttendees(eventId),
+                    originalId = longOrNull(CalendarContract.Events.ORIGINAL_ID),
+                    originalInstanceMillis = longOrNull(
+                        CalendarContract.Events.ORIGINAL_INSTANCE_TIME,
+                    ),
+                    originalAllDay = (longOrNull(
+                        CalendarContract.Events.ORIGINAL_ALL_DAY,
+                    ) ?: 0L) != 0L,
                 )
             }
         } catch (_: SecurityException) {
@@ -563,6 +572,12 @@ class CalendarRepository(private val context: Context) {
         return try {
             val existingId = draft.eventId
             when {
+                // 仅此次编辑：往系列的 CONTENT_EXCEPTION_URI 插例外实例，
+                // Provider 据 ORIGINAL_INSTANCE_TIME 抑制原实例展开与提醒，
+                // 例外行自带提醒行（下方整表写入），不会双响。
+                draft.originalEventId != null &&
+                    draft.originalInstanceMillis != null ->
+                    insertExceptionInstance(draft)
                 existingId == null -> insertEvent(values, draft.reminders)
                 else -> {
                     val current = queryEvent(existingId)
@@ -639,6 +654,99 @@ class CalendarRepository(private val context: Context) {
         } catch (_: RemoteException) {
             false
         } catch (_: OperationApplicationException) {
+            false
+        }
+    }
+
+    /**
+     * 仅此次编辑落库（借鉴 AviumCalendar 的 SINGLE_INSTANCE 做法，
+     * Apache-2.0）：例外 URI 只接受 ALLOWED_IN_EXCEPTION 列——
+     * 不写 CALENDAR_ID/ORIGINAL_ID（Provider 填充）、不用 DTEND
+     * （用 DURATION，Provider 推算结束）、不写 RRULE。
+     * 全天原实例时刻归一化为 UTC 午夜，与 Provider 存储口径一致。
+     */
+    private fun insertExceptionInstance(draft: EventDraft): Long? {
+        val seriesId = draft.originalEventId ?: return null
+        val originalMillis = draft.originalInstanceMillis ?: return null
+        val zone = draft.effectiveZone()
+        val start = draft.startMillis(zone)
+        val end = draft.endMillis(zone)
+        val values = ContentValues().apply {
+            put(
+                CalendarContract.Events.ORIGINAL_INSTANCE_TIME,
+                normalizeOriginalInstanceMillis(originalMillis, draft.originalAllDay),
+            )
+            put(CalendarContract.Events.ORIGINAL_ALL_DAY, if (draft.originalAllDay) 1 else 0)
+            put(CalendarContract.Events.TITLE, draft.title.trim())
+            put(CalendarContract.Events.EVENT_LOCATION, draft.location.trim())
+            put(CalendarContract.Events.DESCRIPTION, draft.description.trim())
+            put(CalendarContract.Events.ALL_DAY, if (draft.allDay) 1 else 0)
+            put(CalendarContract.Events.DTSTART, start)
+            put(CalendarContract.Events.DURATION, durationString(end - start))
+            put(
+                CalendarContract.Events.EVENT_TIMEZONE,
+                if (draft.allDay) "UTC" else zone.id,
+            )
+            put(CalendarContract.Events.STATUS, CalendarContract.Events.STATUS_CONFIRMED)
+            put(
+                CalendarContract.Events.HAS_ALARM,
+                if (draft.reminders.isEmpty()) 0 else 1,
+            )
+            if (draft.color != null) {
+                put(CalendarContract.Events.EVENT_COLOR, draft.color)
+            }
+        }
+        val uri = ContentUris.withAppendedId(
+            CalendarContract.Events.CONTENT_EXCEPTION_URI,
+            seriesId,
+        )
+        val inserted = context.contentResolver.insert(uri, values) ?: return null
+        val exceptionId = ContentUris.parseId(inserted)
+        if (!replaceReminders(exceptionId, draft.reminders)) {
+            // 提醒没写成回滚例外行，避免半成品让人重试出两条例外。
+            deleteEvent(exceptionId)
+            return null
+        }
+        return exceptionId
+    }
+
+    /** 全天实例时刻归一化：Instances 给的已是 UTC 午夜，向下取整到 UTC 日界。 */
+    private fun normalizeOriginalInstanceMillis(millis: Long, allDay: Boolean): Long =
+        if (allDay) millis - Math.floorMod(millis, 86_400_000L) else millis
+
+    /**
+     * 仅此次删除：插一条 STATUS_CANCELED 例外实例（Avium 同做法）。
+     * Provider 据此抑制该实例展开与 CalendarAlerts 提醒；
+     * ics 导出已把取消例外转主事件 EXDATE，不改坏导出。
+     * 选它而非直接改主事件 EXDATE：不触碰系列行、同步账号可回传删除。
+     */
+    fun deleteEventInstance(
+        eventId: Long,
+        instanceBeginMillis: Long,
+        allDay: Boolean,
+    ): Boolean {
+        if (ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.WRITE_CALENDAR,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) return false
+        return try {
+            val values = ContentValues().apply {
+                put(
+                    CalendarContract.Events.ORIGINAL_INSTANCE_TIME,
+                    normalizeOriginalInstanceMillis(instanceBeginMillis, allDay),
+                )
+                put(CalendarContract.Events.ORIGINAL_ALL_DAY, if (allDay) 1 else 0)
+                put(CalendarContract.Events.STATUS, CalendarContract.Events.STATUS_CANCELED)
+            }
+            val uri = ContentUris.withAppendedId(
+                CalendarContract.Events.CONTENT_EXCEPTION_URI,
+                eventId,
+            )
+            context.contentResolver.insert(uri, values) != null
+        } catch (_: SecurityException) {
+            false
+        } catch (_: IllegalArgumentException) {
             false
         }
     }

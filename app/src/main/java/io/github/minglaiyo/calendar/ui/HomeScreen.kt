@@ -202,9 +202,14 @@ fun HomeScreen(
         screen = "home"
         scope.launch { snackbarHostState.showSnackbar("已保存") }
     }
-    fun openEditorExisting(eventId: Long) {
+    fun openEditorExisting(eventId: Long, singleInstance: Boolean = false) {
         editorSession++
-        eventViewModel.prepareEditDraft(eventId)
+        eventViewModel.prepareEditDraft(
+            eventId,
+            singleInstance = singleInstance,
+            instanceBeginMillis = detailBeginMillis,
+            instanceEndMillis = detailEndMillis,
+        )
         screen = "editor"
     }
 
@@ -222,6 +227,7 @@ fun HomeScreen(
             when (pending) {
                 "new" -> openEditorNew(pendingCreateDate ?: state.selectedDate, pendingCreateHour)
                 "edit" -> openEditorExisting(detailEventId)
+                "edit-single" -> openEditorExisting(detailEventId, singleInstance = true)
                 // delete 在详情页再点一次确认，避免授权回来直接删。
                 "delete" -> Unit
             }
@@ -265,6 +271,14 @@ fun HomeScreen(
         val prefill = externalPrefill ?: return@LaunchedEffect
         openEditorNew(prefill.date ?: state.selectedDate, prefill.hour, prefill)
         ExternalInsert.consume()
+    }
+    // 月相小部件点击直达今日黄历。
+    val openAlmanac by AlmanacOpenRequest.pending.collectAsStateWithLifecycle()
+    LaunchedEffect(openAlmanac) {
+        if (!openAlmanac) return@LaunchedEffect
+        AlmanacOpenRequest.consume()
+        viewModel.selectDate(LocalDate.now())
+        screen = "almanac"
     }
     val stableCreateAt = remember {
         { date: LocalDate, hour: Int? -> createAtLatest.value(date, hour) }
@@ -328,7 +342,13 @@ fun HomeScreen(
                 instanceEndMillis = detailEndMillis,
                 viewModel = eventViewModel,
                 onBack = { screen = detailReturnTo },
-                onEdit = { openEditorExisting(it) },
+                onEdit = { id, single ->
+                    if (state.writeGranted) {
+                        openEditorExisting(id, single)
+                    } else {
+                        requestWrite(if (single) "edit-single" else "edit")
+                    }
+                },
                 onDeleted = {
                     screen = detailReturnTo
                     viewModel.refresh()

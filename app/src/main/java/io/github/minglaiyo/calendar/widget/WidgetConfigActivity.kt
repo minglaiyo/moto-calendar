@@ -43,6 +43,10 @@ import androidx.compose.ui.unit.dp
 import io.github.minglaiyo.calendar.data.CalendarInfo
 import io.github.minglaiyo.calendar.data.CalendarRepository
 import io.github.minglaiyo.calendar.data.SettingsStore
+import io.github.minglaiyo.calendar.data.SpecialDayRepository
+import io.github.minglaiyo.calendar.domain.SpecialDay
+import io.github.minglaiyo.calendar.domain.SpecialKind
+import io.github.minglaiyo.calendar.domain.SpecialDays
 import io.github.minglaiyo.calendar.ui.theme.MotoCalendarTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -97,12 +101,33 @@ private fun ConfigPage(widgetId: Int, onDone: () -> Unit) {
     val context = LocalContext.current
     var config by remember { mutableStateOf(WidgetConfigStore.load(context, widgetId)) }
     var calendars by remember { mutableStateOf(emptyList<CalendarInfo>()) }
+    var specialDays by remember { mutableStateOf(emptyList<SpecialDay>()) }
+    // 重要日子小部件多一段选日子；按 provider 类名识别实例类型。
+    val isImportantDay = remember {
+        try {
+            AppWidgetManager.getInstance(context)
+                .getAppWidgetInfo(widgetId)?.provider?.className ==
+                ImportantDayWidgetProvider::class.java.name
+        } catch (_: Exception) {
+            false
+        }
+    }
     LaunchedEffect(Unit) {
         calendars = withContext(Dispatchers.IO) {
             try {
                 CalendarRepository(context.applicationContext).queryCalendars()
             } catch (_: Exception) {
                 emptyList()
+            }
+        }
+        if (isImportantDay) {
+            specialDays = withContext(Dispatchers.IO) {
+                try {
+                    SpecialDayRepository(context.applicationContext).load()
+                        .filter { it.kind != SpecialKind.REMINDER }
+                } catch (_: Exception) {
+                    emptyList()
+                }
             }
         }
     }
@@ -123,6 +148,76 @@ private fun ConfigPage(widgetId: Int, onDone: () -> Unit) {
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                if (isImportantDay) {
+                    item { SectionTitle("盯哪一个日子") }
+                    item {
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(16.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp),
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            "自动（最近一条）",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                        )
+                                    }
+                                    Switch(
+                                        checked = config.specialDayId == null,
+                                        onCheckedChange = { checked ->
+                                            if (checked) {
+                                                config = config.copy(specialDayId = null)
+                                            }
+                                        },
+                                    )
+                                }
+                                if (specialDays.isEmpty()) {
+                                    Text(
+                                        "暂无倒计时/生日/纪念日，先在主应用添加。",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                specialDays.forEach { day ->
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 4.dp),
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                day.name,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                            )
+                                            Text(
+                                                SpecialDays.kindLabel(day.kind),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme
+                                                    .onSurfaceVariant,
+                                            )
+                                        }
+                                        Switch(
+                                            checked = config.specialDayId == day.id,
+                                            onCheckedChange = { checked ->
+                                                config = config.copy(
+                                                    specialDayId = if (checked) {
+                                                        day.id
+                                                    } else {
+                                                        null
+                                                    },
+                                                )
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 item { SectionTitle("样式模板") }
                 item {
                     Card(modifier = Modifier.fillMaxWidth()) {

@@ -1,6 +1,14 @@
 package io.github.minglaiyo.calendar.widget
 
 import android.Manifest
+import android.annotation.SuppressLint
+import android.app.AlarmManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.text.format.DateFormat
 import android.app.PendingIntent
 import android.graphics.Color
 import android.app.job.JobInfo
@@ -39,7 +47,7 @@ import java.time.YearMonth
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 
-enum class WidgetKind { MONTH, WEEK, AGENDA, COUNTDOWN, ALMANAC }
+enum class WidgetKind { MONTH, WEEK, AGENDA, COUNTDOWN, ALMANAC, MOON, TEXT_CLOCK, IMPORTANT_DAY }
 
 /** 月历小部件（4x4）：整月网格 + 农历小字 + 事件点，今天圆角框。 */
 class MonthWidgetProvider : BaseWidgetProvider(WidgetKind.MONTH)
@@ -55,6 +63,105 @@ class CountdownWidgetProvider : BaseWidgetProvider(WidgetKind.COUNTDOWN)
 
 /** 黄历小部件（4x2）：大日期、农历/节气/干支、宜忌圆标与月相。 */
 class AlmanacWidgetProvider : BaseWidgetProvider(WidgetKind.ALMANAC)
+
+/** 今日月相小部件：月相图 + 相位名/照明/距下一相位，点击进黄历。 */
+class MoonWidgetProvider : BaseWidgetProvider(WidgetKind.MOON)
+
+/** 重要日子小部件：单个选定倒计时/生日/纪念日大字剩余天数。 */
+class ImportantDayWidgetProvider : BaseWidgetProvider(WidgetKind.IMPORTANT_DAY)
+
+/**
+ * 中文文字时钟小部件（借鉴 AviumUI MoonWidget TextClockWidgetProvider，
+ * Apache-2.0，Copyright (C) 2025 The AviumUI Project）。
+ * 系统 updatePeriodMillis 最小 30 分钟，分钟级刷新靠 AlarmManager
+ * 每分钟整点闹钟广播回本 Provider；无精确闹钟权限时退回普通闹钟
+ * （可能延迟数分钟，系统限制）。无实例时取消闹钟。
+ */
+class TextClockWidgetProvider : BaseWidgetProvider(WidgetKind.TEXT_CLOCK) {
+
+    override fun onEnabled(context: Context) {
+        super.onEnabled(context)
+        TextClockTick.schedule(context)
+    }
+
+    override fun onDisabled(context: Context) {
+        TextClockTick.cancel(context)
+        super.onDisabled(context)
+    }
+
+    override fun onUpdate(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetIds: IntArray,
+    ) {
+        super.onUpdate(context, appWidgetManager, appWidgetIds)
+        TextClockTick.schedule(context)
+    }
+
+    override fun onReceive(context: Context, intent: Intent) {
+        super.onReceive(context, intent)
+        if (intent.action == TextClockTick.ACTION) {
+            val manager = AppWidgetManager.getInstance(context)
+            val ids = manager.getAppWidgetIds(
+                ComponentName(context, TextClockWidgetProvider::class.java),
+            )
+            if (ids.isEmpty()) {
+                TextClockTick.cancel(context)
+            } else {
+                onUpdate(context, manager, ids)
+            }
+        }
+    }
+}
+
+internal object TextClockTick {
+    const val ACTION = "io.github.minglaiyo.calendar.action.TEXT_CLOCK_TICK"
+
+    private fun pendingIntent(context: Context): PendingIntent =
+        PendingIntent.getBroadcast(
+            context,
+            730_100,
+            Intent(context, TextClockWidgetProvider::class.java).setAction(ACTION),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+    @SuppressLint("ScheduleExactAlarm")
+    fun schedule(context: Context) {
+        try {
+            val manager = AppWidgetManager.getInstance(context)
+            val ids = manager.getAppWidgetIds(
+                ComponentName(context, TextClockWidgetProvider::class.java),
+            )
+            if (ids.isEmpty()) {
+                cancel(context)
+                return
+            }
+            val alarm = context.getSystemService(AlarmManager::class.java) ?: return
+            val now = System.currentTimeMillis()
+            val trigger = (now / 60_000L + 1) * 60_000L
+            if (alarm.canScheduleExactAlarms()) {
+                try {
+                    alarm.setExact(AlarmManager.RTC, trigger, pendingIntent(context))
+                    return
+                } catch (_: SecurityException) {
+                    // 落到普通闹钟。
+                }
+            }
+            alarm.set(AlarmManager.RTC, trigger, pendingIntent(context))
+        } catch (_: Exception) {
+            // 后台排程失败退回系统 30 分钟周期更新，不崩。
+        }
+    }
+
+    fun cancel(context: Context) {
+        try {
+            context.getSystemService(AlarmManager::class.java)
+                ?.cancel(pendingIntent(context))
+        } catch (_: Exception) {
+            // 同上。
+        }
+    }
+}
 
 abstract class BaseWidgetProvider(private val kind: WidgetKind) : AppWidgetProvider() {
     override fun onUpdate(
@@ -110,6 +217,9 @@ object WidgetUpdater {
                 AgendaWidgetProvider::class.java,
                 CountdownWidgetProvider::class.java,
                 AlmanacWidgetProvider::class.java,
+                MoonWidgetProvider::class.java,
+                TextClockWidgetProvider::class.java,
+                ImportantDayWidgetProvider::class.java,
             )
             for (provider in providers) {
                 try {
@@ -197,10 +307,12 @@ object WidgetRenderer {
         val settings = SettingsStore.current(context)
         val config = WidgetConfigStore.load(context, widgetId)
         val today = LocalDate.now()
-        val rootLayout = if (kind == WidgetKind.ALMANAC) {
-            R.layout.widget_almanac
-        } else {
-            R.layout.widget_root
+        val rootLayout = when (kind) {
+            WidgetKind.ALMANAC -> R.layout.widget_almanac
+            WidgetKind.MOON -> R.layout.widget_moon
+            WidgetKind.TEXT_CLOCK -> R.layout.widget_text_clock
+            WidgetKind.IMPORTANT_DAY -> R.layout.widget_important_day
+            else -> R.layout.widget_root
         }
         val views = RemoteViews(context.packageName, rootLayout)
         // 实例级不透明度：作用于整张卡片（含文字），壁纸对比度由用户自定。
@@ -211,9 +323,17 @@ object WidgetRenderer {
         // 否则新行追加在旧行后面，超出部分被裁掉、内容不更新。
         // 本文件所有顶层 addView 都进 widget_container（行内 cell 进
         // 每行新建的 widget_row，无需清理），清这一处即可。
-        views.removeAllViews(R.id.widget_container)
+        if (kind != WidgetKind.MOON && kind != WidgetKind.TEXT_CLOCK &&
+            kind != WidgetKind.IMPORTANT_DAY
+        ) {
+            views.removeAllViews(R.id.widget_container)
+        }
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            // 月相小部件点击直达今日黄历（MainActivity 转投递给首页）。
+            if (kind == WidgetKind.MOON) {
+                putExtra(MainActivity.EXTRA_OPEN_ALMANAC, true)
+            }
         }
         val pendingIntent = PendingIntent.getActivity(
             context,
@@ -235,9 +355,15 @@ object WidgetRenderer {
             WidgetKind.AGENDA -> renderAgenda(context, views, settings, config, today, repository)
             WidgetKind.COUNTDOWN -> renderCountdown(context, views, config, today)
             WidgetKind.ALMANAC -> renderAlmanac(context, views, settings, today)
+            WidgetKind.MOON -> renderMoon(context, views, today)
+            WidgetKind.TEXT_CLOCK -> renderTextClock(context, views)
+            WidgetKind.IMPORTANT_DAY -> renderImportantDay(context, views, config, today)
         }
         // 倒数/黄历小部件只读本地数据，不依赖日历权限。
-        if (!hasPermission && kind != WidgetKind.COUNTDOWN && kind != WidgetKind.ALMANAC) {
+        if (!hasPermission && kind != WidgetKind.COUNTDOWN && kind != WidgetKind.ALMANAC &&
+            kind != WidgetKind.MOON && kind != WidgetKind.TEXT_CLOCK &&
+            kind != WidgetKind.IMPORTANT_DAY
+        ) {
             views.addView(
                 R.id.widget_container,
                 line(context, "未授权日历，点开应用授权", secondary = true),
@@ -786,6 +912,151 @@ object WidgetRenderer {
             R.id.widget_almanac_moon,
             "${phase.label} · 照亮 ${phase.illuminationPercent}%" +
                 " · 吉时 ${Almanac.luckyHours(today).take(3).joinToString("、")}",
+        )
+    }
+
+    /**
+     * 今日月相（借鉴 AviumUI MoonWidget，Apache-2.0）：Bitmap 画相位形状
+     * （亮面半圆 + 晨昏线椭圆），文字为相位名/照明%/距下一相位天数。
+     */
+    private fun renderMoon(context: Context, views: RemoteViews, today: LocalDate) {
+        val phase = MoonPhase.of(today)
+        views.setImageViewBitmap(
+            R.id.widget_moon_image,
+            moonBitmap(context, phase.fraction, 224),
+        )
+        views.setTextViewText(R.id.widget_moon_phase, phase.label)
+        views.setTextViewText(
+            R.id.widget_moon_detail,
+            "照明 ${phase.illuminationPercent}%\n" +
+                "距${phase.nextLabel} ${phase.daysToNextPhase}天",
+        )
+    }
+
+    private fun moonBitmap(context: Context, fraction: Double, size: Int): Bitmap {
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val light = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = ContextCompat.getColor(context, R.color.widget_moon_light)
+        }
+        val dark = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = ContextCompat.getColor(context, R.color.widget_moon_dark)
+        }
+        val inset = size * 0.04f
+        val rect = RectF(inset, inset, size - inset, size - inset)
+        canvas.save()
+        canvas.clipPath(Path().apply { addOval(rect, Path.Direction.CW) })
+        canvas.drawRect(rect, dark)
+        val widthScale = kotlin.math.cos(2.0 * Math.PI * fraction).toFloat()
+        val innerWidth = rect.width() * kotlin.math.abs(widthScale)
+        if (fraction < 0.5) {
+            canvas.drawRect(rect.centerX(), rect.top, rect.right, rect.bottom, light)
+        } else {
+            canvas.drawRect(rect.left, rect.top, rect.centerX(), rect.bottom, light)
+        }
+        if (innerWidth > 0.5f) {
+            val inner = RectF(
+                rect.centerX() - innerWidth / 2f,
+                rect.top - 1f,
+                rect.centerX() + innerWidth / 2f,
+                rect.bottom + 1f,
+            )
+            canvas.drawOval(inner, if (widthScale >= 0f) dark else light)
+        }
+        canvas.restore()
+        return bitmap
+    }
+
+    /** 中文文字时钟：「现在是 / 二十一点 / 四十六分」大字（Avium TimeUtil 移植）。 */
+    private fun renderTextClock(context: Context, views: RemoteViews) {
+        val now = java.time.LocalTime.now()
+        val use24Hour = DateFormat.is24HourFormat(context)
+        val displayHour = if (use24Hour) {
+            now.hour
+        } else if (now.hour % 12 == 0) {
+            12
+        } else {
+            now.hour % 12
+        }
+        views.setTextViewText(R.id.widget_clock_intro, "现在是")
+        views.setTextViewText(
+            R.id.widget_clock_hour,
+            chineseNumber(displayHour, hour = true) + "点",
+        )
+        views.setTextViewText(
+            R.id.widget_clock_minute,
+            when {
+                now.minute == 0 -> "整"
+                now.minute < 10 -> "〇" + chineseNumber(now.minute) + "分"
+                else -> chineseNumber(now.minute) + "分"
+            },
+        )
+    }
+
+    private val CHINESE_NUM = arrayOf(
+        "〇", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十",
+    )
+
+    private fun chineseNumber(num: Int, hour: Boolean = false): String = when {
+        hour && num == 2 -> "两"
+        num <= 10 -> CHINESE_NUM[num]
+        num < 20 -> "十" + CHINESE_NUM[num % 10]
+        num % 10 == 0 -> CHINESE_NUM[num / 10] + "十"
+        else -> CHINESE_NUM[num / 10] + "十" + CHINESE_NUM[num % 10]
+    }
+
+    /**
+     * 重要日子：单个大字倒数，与已有「倒数」小部件（最近三条列表）区别是
+     * 只盯一条。数据接现有特殊日存储：配置页选定一条，未选/已删时
+     * 自动取最近一条（倒计时/生日/纪念日，不含独立提醒）。
+     */
+    private fun renderImportantDay(
+        context: Context,
+        views: RemoteViews,
+        config: WidgetConfig,
+        today: LocalDate,
+    ) {
+        val candidates = SpecialDayRepository(context).load()
+            .filter { it.kind != SpecialKind.REMINDER }
+            .mapNotNull { day ->
+                val occurrence = SpecialDays.nextOccurrence(
+                    day,
+                    today,
+                    LunarCalendar::lunarToSolar,
+                ) ?: return@mapNotNull null
+                occurrence to ChronoUnit.DAYS.between(today, occurrence.date)
+            }
+            .sortedWith(
+                compareBy<Pair<SpecialOccurrence, Long>> { it.first.date }
+                    .thenBy { it.first.day.name },
+            )
+        val chosen = candidates.firstOrNull { it.first.day.id == config.specialDayId }
+            ?: candidates.firstOrNull()
+        if (chosen == null) {
+            views.setTextViewText(R.id.widget_important_title, "重要日子")
+            views.setTextViewText(R.id.widget_important_days, "暂无倒数日")
+            views.setTextViewText(
+                R.id.widget_important_sub,
+                "点开应用添加倒计时/生日/纪念日",
+            )
+            return
+        }
+        val (occurrence, left) = chosen
+        val years = SpecialDays.yearsLabel(occurrence)
+        views.setTextViewText(
+            R.id.widget_important_title,
+            occurrence.day.name +
+                if (years.isBlank()) "" else " · $years",
+        )
+        views.setTextViewText(
+            R.id.widget_important_days,
+            if (left == 0L) "就是今天" else "还剩 $left 天",
+        )
+        views.setTextViewText(
+            R.id.widget_important_sub,
+            "${occurrence.date.year}年${occurrence.date.monthValue}月" +
+                "${occurrence.date.dayOfMonth}日 · " +
+                SpecialDays.kindLabel(occurrence.day.kind),
         )
     }
 

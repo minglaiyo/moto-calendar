@@ -7,4 +7,6 @@
     <color name="widget_today_background">@android:color/system_accent1_700</color>
     <color name="widget_today_border">@android:color/system_accent1_200</color>
     <color name="widget_festival">#EF9A9A</color>
+    <color name="widget_moon_light">#F5D98B</color>
+    <color name="widget_moon_dark">#232936</color>
 </resources>

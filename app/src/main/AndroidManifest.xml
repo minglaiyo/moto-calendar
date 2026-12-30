@@ -144,6 +144,43 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/widget_countdown_info" />
         </receiver>
+        <!-- 今日月相小部件（借鉴 AviumUI MoonWidget，Apache-2.0）。 -->
+        <receiver
+            android:name=".widget.MoonWidgetProvider"
+            android:exported="false"
+            android:label="今日月相">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_moon_info" />
+        </receiver>
+        <!-- 中文文字时钟小部件：分钟级闹钟刷新（借鉴 AviumUI MoonWidget）。 -->
+        <receiver
+            android:name=".widget.TextClockWidgetProvider"
+            android:exported="false"
+            android:label="文字时钟">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="io.github.minglaiyo.calendar.action.TEXT_CLOCK_TICK" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_text_clock_info" />
+        </receiver>
+        <!-- 重要日子小部件：单个选定倒计时大字（借鉴 AviumUI MoonWidget）。 -->
+        <receiver
+            android:name=".widget.ImportantDayWidgetProvider"
+            android:exported="false"
+            android:label="重要日子">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_important_day_info" />
+        </receiver>
         <!-- 黄历小部件：大日期 + 农历/节气/干支 + 宜忌 + 月相。 -->
         <receiver
             android:name=".widget.AlmanacWidgetProvider"

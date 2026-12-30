@@ -12,6 +12,7 @@ import io.github.minglaiyo.calendar.data.HolidaySync
 import io.github.minglaiyo.calendar.data.SettingsStore
 import io.github.minglaiyo.calendar.reminder.EventReminderActions
 import io.github.minglaiyo.calendar.reminder.SpecialDayReminder
+import io.github.minglaiyo.calendar.ui.AlmanacOpenRequest
 import io.github.minglaiyo.calendar.ui.ExternalInsert
 import io.github.minglaiyo.calendar.ui.HomeScreen
 import io.github.minglaiyo.calendar.ui.InsertPrefill
@@ -34,6 +35,7 @@ class MainActivity : ComponentActivity() {
         // 点日程提醒通知进来（冷启动）：关闭该条提醒（标记 dismissed+撤通知）。
         handleEventReminderIntent(intent)
         handleInsertIntent(intent)
+        handleOpenAlmanacIntent(intent)
         // 生日/纪念/倒计时闹钟全量重排（覆盖系统清理/时区变化等情况）、
         // 小部件刷新、联网版节假日同步排程都放后台线程，不拖慢首帧。
         val appContext = applicationContext
@@ -69,6 +71,19 @@ class MainActivity : ComponentActivity() {
         // 点日程提醒通知进来（已有实例）：同样关闭该条提醒。
         handleEventReminderIntent(intent)
         handleInsertIntent(intent)
+        handleOpenAlmanacIntent(intent)
+    }
+
+    /** 月相小部件点击：投递给首页打开今日黄历，移除 extra 防重建重复打开。 */
+    private fun handleOpenAlmanacIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_OPEN_ALMANAC, false) != true) return
+        intent.removeExtra(EXTRA_OPEN_ALMANAC)
+        AlmanacOpenRequest.offer()
+    }
+
+    companion object {
+        const val EXTRA_OPEN_ALMANAC =
+            "io.github.minglaiyo.calendar.extra.OPEN_ALMANAC"
     }
 
     /**

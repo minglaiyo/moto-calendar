@@ -46,8 +46,9 @@ import io.github.minglaiyo.calendar.domain.reminderLabel
 import io.github.minglaiyo.calendar.ui.theme.DesignTokens
 
 /**
- * 事件详情：从议程卡片点入，显示该实例的时间；重复事件标注系列，
- * 编辑/删除作用于整个系列（与原版一致）。操作在底栏（原版 event_info 底部等宽栏）。
+ * 事件详情：从议程卡片点入，显示该实例的时间；重复事件编辑/删除时
+ * 先选「仅此次 / 整个系列」，已是例外实例的直接改该例外。
+ * 操作在底栏（原版 event_info 底部等宽栏）。
  */
 @Composable
 fun EventDetailScreen(
@@ -56,13 +57,15 @@ fun EventDetailScreen(
     instanceEndMillis: Long,
     viewModel: EventViewModel,
     onBack: () -> Unit,
-    onEdit: (Long) -> Unit,
+    onEdit: (Long, Boolean) -> Unit,
     onDeleted: () -> Unit,
     onRequestWrite: (String) -> Unit,
     writeGranted: Boolean,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var confirmDelete by remember { mutableStateOf(false) }
+    var editScopeChoice by remember { mutableStateOf(false) }
+    var deleteScopeChoice by remember { mutableStateOf(false) }
     val context = LocalContext.current
     // 只认当前 eventId 的详情，旧请求结果不串页。
     val detail = state.detail?.takeIf { it.eventId == eventId }
@@ -98,8 +101,14 @@ fun EventDetailScreen(
                                 enabled = !state.saving,
                                 tint = MaterialTheme.colorScheme.onSurface,
                                 onClick = {
-                                    if (writeGranted) onEdit(eventId)
-                                    else onRequestWrite("edit")
+                                    // 先选范围再走权限：授权回来不丢「仅此次」选择。
+                                    if (detail.repeat.isRepeating &&
+                                        !detail.isExceptionInstance
+                                    ) {
+                                        editScopeChoice = true
+                                    } else {
+                                        onEdit(eventId, false)
+                                    }
                                 },
                                 modifier = Modifier.weight(1f),
                             )
@@ -137,12 +146,17 @@ fun EventDetailScreen(
                         if (detail.canModify) {
                             BottomBarAction(
                                 icon = Icons.Filled.Delete,
-                                label = if (detail.repeat.isRepeating) "删除整个系列" else "删除",
+                                label = "删除",
                                 enabled = !state.saving,
                                 tint = MaterialTheme.colorScheme.error,
                                 onClick = {
-                                    if (writeGranted) confirmDelete = true
-                                    else onRequestWrite("delete")
+                                    when {
+                                        !writeGranted -> onRequestWrite("delete")
+                                        detail.repeat.isRepeating &&
+                                            !detail.isExceptionInstance ->
+                                            deleteScopeChoice = true
+                                        else -> confirmDelete = true
+                                    }
                                 },
                                 modifier = Modifier.weight(1f),
                             )
@@ -210,7 +224,7 @@ fun EventDetailScreen(
                     }
                     if (detail.repeat.isRepeating) {
                         SectionCard {
-                            EventInfoRow("重复", detail.repeat.summary() + "（整个系列）")
+                            EventInfoRow("重复", detail.repeat.summary())
                         }
                     }
                     if (detail.calendar != null || !detail.canModify ||
@@ -301,6 +315,74 @@ fun EventDetailScreen(
         }
     }
 
+    if (editScopeChoice) {
+        AlertDialog(
+            onDismissRequest = { editScopeChoice = false },
+            title = { Text("编辑重复事件") },
+            text = { Text("只修改这一次，还是修改整个系列？") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        editScopeChoice = false
+                        onEdit(eventId, true)
+                    },
+                ) { Text("仅此次") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { editScopeChoice = false }) {
+                        Text("取消")
+                    }
+                    TextButton(
+                        onClick = {
+                            editScopeChoice = false
+                            onEdit(eventId, false)
+                        },
+                    ) { Text("整个系列") }
+                }
+            },
+        )
+    }
+
+    if (deleteScopeChoice) {
+        AlertDialog(
+            onDismissRequest = { deleteScopeChoice = false },
+            title = { Text("删除重复事件") },
+            text = { Text("只删除这一次，还是删除整个系列？") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        deleteScopeChoice = false
+                        viewModel.deleteInstance(
+                            eventId,
+                            instanceBeginMillis,
+                            detail?.allDay == true,
+                            onDeleted,
+                        )
+                    },
+                ) { Text("仅此次", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { deleteScopeChoice = false }) {
+                        Text("取消")
+                    }
+                    TextButton(
+                        onClick = {
+                            deleteScopeChoice = false
+                            confirmDelete = true
+                        },
+                    ) {
+                        Text(
+                            "整个系列",
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            },
+        )
+    }
+
     if (confirmDelete) {
         val repeating = state.detail?.repeat?.isRepeating == true
         AlertDialog(
@@ -309,7 +391,7 @@ fun EventDetailScreen(
             text = {
                 Text(
                     if (repeating) {
-                        "这是重复事件，删除将移除整个系列，确定吗？"
+                        "删除整个系列？系列的全部重复都将移除。"
                     } else {
                         "确定删除这个事件吗？"
                     },

@@ -202,7 +202,13 @@ fun EventEditorScreen(
                         onCreateTypeChange(type)
                     }
                 }
-                if (draft.repeat.isRepeating && draft.eventId != null) {
+                if (draft.originalEventId != null) {
+                    Text(
+                        "仅修改这一次，系列其余重复不变",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else if (draft.repeat.isRepeating && draft.eventId != null) {
                     Text(
                         "重复事件：修改将应用于整个系列",
                         style = MaterialTheme.typography.bodyMedium,
@@ -317,7 +323,9 @@ fun EventEditorScreen(
                 }
 
                 SectionCard {
-                    if (draft.recurrenceLocked) {
+                    if (draft.originalEventId != null) {
+                        EventInfoRow("重复", "不重复（仅此次）")
+                    } else if (draft.recurrenceLocked) {
                         // RDATE/EXDATE/例外实例等复杂结构：重复不可改，防改坏系列。
                         EventInfoRow("重复", draft.repeat.summary() + "（含例外，时间与重复已锁定）")
                     } else {

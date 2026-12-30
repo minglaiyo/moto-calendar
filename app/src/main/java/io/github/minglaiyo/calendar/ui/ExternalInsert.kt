@@ -18,6 +18,20 @@ data class InsertPrefill(
     val endMillis: Long? = null,
 )
 
+/** 月相小部件点击直达今日黄历：MainActivity 投递，首页消费一次。 */
+object AlmanacOpenRequest {
+    private val _pending = MutableStateFlow(false)
+    val pending: StateFlow<Boolean> = _pending.asStateFlow()
+
+    fun offer() {
+        _pending.value = true
+    }
+
+    fun consume() {
+        _pending.value = false
+    }
+}
+
 object ExternalInsert {
     private val _pending = MutableStateFlow<InsertPrefill?>(null)
     val pending: StateFlow<InsertPrefill?> = _pending.asStateFlow()

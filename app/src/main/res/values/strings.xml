@@ -6,4 +6,7 @@
     <string name="widget_agenda_description">议程：未来七天日程</string>
     <string name="widget_countdown_description">倒数：倒计时、生日与纪念日剩余天数</string>
     <string name="widget_almanac_description">黄历：今日农历、宜忌与月相</string>
+    <string name="widget_moon_description">今日月相：相位、照明与距下一相位</string>
+    <string name="widget_text_clock_description">文字时钟：中文大字报时</string>
+    <string name="widget_important_day_description">重要日子：选定倒计时大字剩余天数</string>
 </resources>

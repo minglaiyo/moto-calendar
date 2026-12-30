@@ -12,8 +12,8 @@ android {
         applicationId = "io.github.minglaiyo.calendar"
         minSdk = 33
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "1.0.0"
         // androidTest 设备测试（农历 ICU 换算等宿主机跑不了的用例）。
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

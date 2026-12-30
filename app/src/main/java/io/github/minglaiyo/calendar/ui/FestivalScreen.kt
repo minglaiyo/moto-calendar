@@ -2,6 +2,7 @@ package io.github.minglaiyo.calendar.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,18 +16,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,6 +37,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -71,8 +74,33 @@ internal fun FestivalPage(
         festivals.firstOrNull { !it.date.isBefore(today) }
     }
     val byMonth = remember(festivals) { festivals.groupBy { it.date.monthValue } }
+    // 整页左右滑切年（同黄历翻日/年视图切年）：横滑挂外层，列表自身竖滚不受影响。
+    // 拖动累计在松手时结算，触发行程按密度换算成 80dp；每次拖完清零，
+    // pointerInput 以 year 为 key，切年后手势检测器随新年份重建，两个方向都不残留状态。
+    val swipeThreshold = with(LocalDensity.current) { 80.dp.toPx() }
+    var dragX by remember { mutableStateOf(0f) }
+    // 换年后列表回到顶部：否则停在旧年滚到的月份，新年的横幅与 1 月都不在视野里。
+    val listState = rememberLazyListState()
+    LaunchedEffect(year) { listState.scrollToItem(0) }
 
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(year) {
+                detectHorizontalDragGestures(
+                    onDragStart = { dragX = 0f },
+                    onDragEnd = {
+                        val total = dragX
+                        dragX = 0f
+                        if (total < -swipeThreshold) onShiftYear(1)
+                        if (total > swipeThreshold) onShiftYear(-1)
+                    },
+                    onDragCancel = { dragX = 0f },
+                ) { _, dragAmount -> dragX += dragAmount }
+            },
+    ) {
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -95,30 +123,16 @@ internal fun FestivalPage(
                     .padding(horizontal = 12.dp, vertical = 18.dp),
             ) {
                 Column {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { onShiftYear(-1) }) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                                contentDescription = "上一年",
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
-                        }
-                        Text(
-                            "${year}年节日",
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.weight(1f),
-                            textAlign = TextAlign.Center,
-                        )
-                        IconButton(onClick = { onShiftYear(1) }) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = "下一年",
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
-                        }
-                    }
+                    Text(
+                        "${year}年节日",
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp),
+                        textAlign = TextAlign.Center,
+                    )
                     Text(
                         when {
                             year != today.year -> "共 ${festivals.size} 个节日与节气"
@@ -205,6 +219,7 @@ internal fun FestivalPage(
                 FestivalCard(festival, today, festivalColor) { detail = festival }
             }
         }
+    }
     }
 
     detail?.let { festival ->

@@ -133,13 +133,18 @@ fun YearView(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .pointerInput(Unit) {
+            .pointerInput(year) {
                 detectHorizontalDragGestures(
                     onDragStart = { dragX = 0f },
                     onDragEnd = {
-                        if (dragX < -80f) onShiftYear(1)
-                        if (dragX > 80f) onShiftYear(-1)
+                        // 先取出并清零累计拖动再切年：否则拖完不清零，
+                        // 下一次反向轻拖会叠加旧位移，方向判断被带偏。
+                        val total = dragX
+                        dragX = 0f
+                        if (total < -80f) onShiftYear(1)
+                        if (total > 80f) onShiftYear(-1)
                     },
+                    onDragCancel = { dragX = 0f },
                     onHorizontalDrag = { _, amount -> dragX += amount },
                 )
             },

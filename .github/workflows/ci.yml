@@ -40,19 +40,19 @@ jobs:
           gradle-version: "9.9.3"
 
       - name: Unit tests
-        run: gradle testDebugUnitTest --stacktrace
+        run: gradle testLocalDebugUnitTest testOnlineDebugUnitTest --stacktrace
 
       - name: Lint
-        run: gradle lintDebug --stacktrace
+        run: gradle lintLocalDebug lintOnlineDebug --stacktrace
 
       - name: Assemble debug
-        run: gradle assembleDebug --stacktrace
+        run: gradle assembleLocalDebug assembleOnlineDebug --stacktrace
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v7
         with:
           name: moto-calendar-debug
-          path: app/build/outputs/apk/debug/*.apk
+          path: app/build/outputs/apk/*/debug/*.apk
           retention-days: 7
 
       - name: Upload reports

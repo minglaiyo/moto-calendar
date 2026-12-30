@@ -50,17 +50,18 @@ jobs:
           RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
-        run: gradle assembleRelease --stacktrace
+        run: gradle assembleLocalRelease assembleOnlineRelease --stacktrace
 
       - name: Verify signature
         run: |
-          APK=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
-          echo "APK: $APK"
-          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "$APK"
+          for APK in app/build/outputs/apk/*/release/*.apk; do
+            echo "APK: $APK"
+            "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "$APK"
+          done
 
       - name: Upload release APK
         uses: actions/upload-artifact@v7
         with:
           name: moto-calendar-release
-          path: app/build/outputs/apk/release/*.apk
+          path: app/build/outputs/apk/*/release/*.apk
           retention-days: 30

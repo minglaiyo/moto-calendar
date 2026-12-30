@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -185,6 +186,9 @@ fun EventEditorScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    // 边到边下窗口不再自动缩高：表单区自身吃掉输入法高度，
+                    // 键盘弹起时可视区缩到键盘上方，聚焦的输入框随滚动露出。
+                    .imePadding()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),

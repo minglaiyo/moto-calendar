@@ -25,30 +25,28 @@ import java.time.ZoneId
 
 /**
  * 系统日程提醒：CalendarProvider 到点广播 EVENT_REMINDER（Manifest 里
- * exported=true + content scheme），本接收器查 CalendarAlerts 里到期
- * 未 dismissed 的项逐条发通知。设置「系统日程提醒」关掉时不发，
+ * exported=true + content scheme），本接收器查 CalendarAlerts 里新到期
+ * （未 fired、未 dismissed）的项逐条发通知，发后写 STATE_FIRED，
+ * 避免下次广播把旧提醒再发一遍。设置「系统日程提醒」关掉时不发，
  * 避免与其它日历应用重复提醒（Provider 的提醒行本身不动）。
  *
- * 通知带「稍后 10 分钟」与「关闭」：关闭把提醒行 STATE 写为
- * STATE_DISMISSED（写不进则删行）；稍后用 AlarmManager 排一次性闹钟
- * 回本接收器重发（精确闹钟不可用时退 inexact，与特殊日提醒同口径）。
- * 点通知本体/划掉通知等同关闭，不会下次又冒出来。
+ * 本接收器只收系统广播。自定义动作（稍后/关闭/稍后到点）拆到
+ * [EventReminderActionReceiver]（exported=false），免得其它应用
+ * 显式发广播借本应用的写权限关闭提醒。点通知本体用
+ * PendingIntent.getActivity 直接打开 MainActivity 并带 alertId，
+ * 由 MainActivity 关闭该条（Android 12 起通知广播跳板 startActivity
+ * 会被拦截，不能再走接收器中转）。
  */
 class EventReminderReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != "android.intent.action.EVENT_REMINDER") return
         val appContext = context.applicationContext
         // 查 Provider/写提醒行可能慢，放后台线程，goAsync 保活广播。
         val pending = goAsync()
         Thread {
             try {
-                when (intent.action) {
-                    "android.intent.action.EVENT_REMINDER" -> notifyDueAlerts(appContext)
-                    ACTION_SNOOZE -> snooze(appContext, intent)
-                    ACTION_SNOOZE_FIRE -> refire(appContext, intent)
-                    ACTION_DISMISS -> dismiss(appContext, intent, openApp = false)
-                    ACTION_OPEN -> dismiss(appContext, intent, openApp = true)
-                }
+                EventReminderActions.notifyDueAlerts(appContext)
             } catch (_: Exception) {
                 // 后台广播不崩：提醒失败等下一次广播/打开应用再说。
             } finally {
@@ -56,9 +54,78 @@ class EventReminderReceiver : BroadcastReceiver() {
             }
         }.start()
     }
+}
 
-    /** 到期未 dismissed 的提醒逐条发通知（只看近 7 天，防陈年 fired 行复活）。 */
-    private fun notifyDueAlerts(context: Context) {
+/**
+ * 通知的自定义动作接收器（Manifest exported=false，只收本应用
+ * PendingIntent 发出的显式广播）：「稍后 10 分钟」、「关闭」、
+ * 划掉通知（deleteIntent 同关闭）与稍后闹钟到点重发。
+ */
+class EventReminderActionReceiver : BroadcastReceiver() {
+
+    override fun onReceive(context: Context, intent: Intent) {
+        val appContext = context.applicationContext
+        val pending = goAsync()
+        Thread {
+            try {
+                when (intent.action) {
+                    EventReminderActions.ACTION_SNOOZE ->
+                        EventReminderActions.snooze(appContext, intent)
+                    EventReminderActions.ACTION_SNOOZE_FIRE ->
+                        EventReminderActions.refire(appContext, intent)
+                    EventReminderActions.ACTION_DISMISS ->
+                        EventReminderActions.dismissAlert(
+                            appContext,
+                            intent.getLongExtra(
+                                EventReminderActions.EXTRA_ALERT_ID,
+                                -1L,
+                            ),
+                        )
+                }
+            } catch (_: Exception) {
+                // 后台广播不崩。
+            } finally {
+                pending.finish()
+            }
+        }.start()
+    }
+}
+
+/**
+ * 日程提醒的动作实现：系统广播、通知动作与 MainActivity 点通知关闭
+ * 共用同一套逻辑（[dismissAlert] 由 MainActivity 直接调用）。
+ */
+internal object EventReminderActions {
+
+    /** 点通知打开 MainActivity 时带的提醒行 id，MainActivity 据此关闭。 */
+    const val EXTRA_ALERT_ID = "event_alert_id"
+
+    const val ACTION_SNOOZE =
+        "io.github.minglaiyo.calendar.action.SNOOZE_EVENT_REMINDER"
+    const val ACTION_SNOOZE_FIRE =
+        "io.github.minglaiyo.calendar.action.SNOOZE_FIRE_EVENT_REMINDER"
+    const val ACTION_DISMISS =
+        "io.github.minglaiyo.calendar.action.DISMISS_EVENT_REMINDER"
+
+    private const val CHANNEL_ID = "event_reminders"
+    private const val CHANNEL_ID_VIBRATE = "event_reminders_vibrate"
+    private const val SNOOZE_MINUTES = 10L
+    private const val MAX_NOTIFICATIONS = 20
+    private const val DUE_WINDOW_MILLIS = 7L * 24 * 60 * 60 * 1000
+
+    private const val SNOOZE_REQUEST_CODE_BASE = 1_200_000_000
+    private const val DISMISS_REQUEST_CODE_BASE = 1_300_000_000
+    private const val SNOOZE_FIRE_REQUEST_CODE_BASE = 1_400_000_000
+    private const val OPEN_REQUEST_CODE_BASE = 1_500_000_000
+    private const val NOTIFICATION_ID_BASE = 1_600_000_000
+
+    /**
+     * 新到期的提醒逐条发通知：只查近 7 天内未 fired、未 dismissed 的项，
+     * 按到期时间倒序取最新 20 条再正序发出（积压时先保最新，
+     * 更旧的留待下次广播）。发出后写 STATE_FIRED，下次广播不再重发；
+     * 写失败（无写权限等）不崩，代价是下次广播可能再发一遍。
+     */
+    fun notifyDueAlerts(context: Context) {
         if (!SettingsStore.current(context).eventRemindersEnabled) return
         if (
             ContextCompat.checkSelfPermission(
@@ -70,20 +137,50 @@ class EventReminderReceiver : BroadcastReceiver() {
             context,
             selection = "${CalendarContract.CalendarAlerts.ALARM_TIME} <= ? AND " +
                 "${CalendarContract.CalendarAlerts.ALARM_TIME} >= ? AND " +
+                "${CalendarContract.CalendarAlerts.STATE} != ? AND " +
                 "${CalendarContract.CalendarAlerts.STATE} != ?",
             args = arrayOf(
                 now.toString(),
                 (now - DUE_WINDOW_MILLIS).toString(),
                 CalendarContract.CalendarAlerts.STATE_DISMISSED.toString(),
+                CalendarContract.CalendarAlerts.STATE_FIRED.toString(),
             ),
+            sortOrder = "${CalendarContract.CalendarAlerts.ALARM_TIME} DESC",
         )
-        for (alert in alerts.take(MAX_NOTIFICATIONS)) {
-            notify(context, alert)
+        for (alert in alerts.take(MAX_NOTIFICATIONS).reversed()) {
+            if (notify(context, alert)) {
+                markFired(context, alert.alertId)
+            }
+        }
+    }
+
+    /** 发出后把提醒行写为 STATE_FIRED；无写权限/写失败静默跳过，不崩。 */
+    private fun markFired(context: Context, alertId: Long) {
+        if (
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.WRITE_CALENDAR,
+            ) != PackageManager.PERMISSION_GRANTED) return
+        try {
+            val values = ContentValues().apply {
+                put(
+                    CalendarContract.CalendarAlerts.STATE,
+                    CalendarContract.CalendarAlerts.STATE_FIRED,
+                )
+            }
+            context.contentResolver.update(
+                CalendarContract.CalendarAlerts.CONTENT_URI,
+                values,
+                "${CalendarContract.CalendarAlerts._ID} = ?",
+                arrayOf(alertId.toString()),
+            )
+        } catch (_: Exception) {
+            // 写不进就只发通知，下次广播可能再提醒，不崩。
         }
     }
 
     /** 稍后 10 分钟：撤通知，排一次性闹钟到点重发同一条。 */
-    private fun snooze(context: Context, intent: Intent) {
+    fun snooze(context: Context, intent: Intent) {
         val alertId = intent.getLongExtra(EXTRA_ALERT_ID, -1L)
         if (alertId < 0) return
         cancelNotification(context, alertId)
@@ -91,7 +188,7 @@ class EventReminderReceiver : BroadcastReceiver() {
         val alert = queryAlertById(context, alertId) ?: return
         if (alert.dismissed) return
         val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return
-        val fireIntent = Intent(context, EventReminderReceiver::class.java)
+        val fireIntent = Intent(context, EventReminderActionReceiver::class.java)
             .setAction(ACTION_SNOOZE_FIRE)
             .setData(alertUri(alertId, "snooze-fire"))
             .putExtra(EXTRA_ALERT_ID, alertId)
@@ -108,8 +205,11 @@ class EventReminderReceiver : BroadcastReceiver() {
         )
     }
 
-    /** 稍后闹钟到点：提醒行还在且未 dismissed、开关还开着才重发。 */
-    private fun refire(context: Context, intent: Intent) {
+    /**
+     * 稍后闹钟到点：直接重发同一条，不受 STATE_FIRED 过滤影响
+     * （首次发出时已写 fired）；提醒行已 dismissed 或开关已关则不发。
+     */
+    fun refire(context: Context, intent: Intent) {
         if (!SettingsStore.current(context).eventRemindersEnabled) return
         val alertId = intent.getLongExtra(EXTRA_ALERT_ID, -1L)
         if (alertId < 0) return
@@ -118,53 +218,45 @@ class EventReminderReceiver : BroadcastReceiver() {
         notify(context, alert)
     }
 
-    /** 关闭：提醒行标记 dismissed（写不进则删行），撤通知；[openApp] 时顺带打开应用。 */
-    private fun dismiss(context: Context, intent: Intent, openApp: Boolean) {
-        val alertId = intent.getLongExtra(EXTRA_ALERT_ID, -1L)
-        if (alertId >= 0) {
-            cancelNotification(context, alertId)
-            if (
-                ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.WRITE_CALENDAR,
-                ) == PackageManager.PERMISSION_GRANTED) {
-                val values = ContentValues().apply {
-                    put(
-                        CalendarContract.CalendarAlerts.STATE,
-                        CalendarContract.CalendarAlerts.STATE_DISMISSED,
-                    )
-                }
-                val updated = try {
-                    context.contentResolver.update(
-                        CalendarContract.CalendarAlerts.CONTENT_URI,
-                        values,
-                        "${CalendarContract.CalendarAlerts._ID} = ?",
-                        arrayOf(alertId.toString()),
-                    )
-                } catch (_: Exception) {
-                    0
-                }
-                if (updated <= 0) {
-                    try {
-                        context.contentResolver.delete(
-                            CalendarContract.CalendarAlerts.CONTENT_URI,
-                            "${CalendarContract.CalendarAlerts._ID} = ?",
-                            arrayOf(alertId.toString()),
-                        )
-                    } catch (_: Exception) {
-                        // 删也失败就只撤通知，下次广播可能再提醒，不崩。
-                    }
-                }
-            }
-        }
-        if (openApp) {
-            context.startActivity(
-                Intent(context, MainActivity::class.java)
-                    .addFlags(
-                        Intent.FLAG_ACTIVITY_NEW_TASK or
-                            Intent.FLAG_ACTIVITY_SINGLE_TOP,
-                    ),
+    /**
+     * 关闭一条提醒：撤通知，提醒行标记 dismissed（写不进则删行）。
+     * 通知「关闭」/划掉与点通知进 MainActivity 共用；点通知时应用
+     * 已由 PendingIntent.getActivity 打开，这里只做关闭处理。
+     */
+    fun dismissAlert(context: Context, alertId: Long) {
+        if (alertId < 0) return
+        cancelNotification(context, alertId)
+        if (
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.WRITE_CALENDAR,
+            ) != PackageManager.PERMISSION_GRANTED) return
+        val values = ContentValues().apply {
+            put(
+                CalendarContract.CalendarAlerts.STATE,
+                CalendarContract.CalendarAlerts.STATE_DISMISSED,
             )
+        }
+        val updated = try {
+            context.contentResolver.update(
+                CalendarContract.CalendarAlerts.CONTENT_URI,
+                values,
+                "${CalendarContract.CalendarAlerts._ID} = ?",
+                arrayOf(alertId.toString()),
+            )
+        } catch (_: Exception) {
+            0
+        }
+        if (updated <= 0) {
+            try {
+                context.contentResolver.delete(
+                    CalendarContract.CalendarAlerts.CONTENT_URI,
+                    "${CalendarContract.CalendarAlerts._ID} = ?",
+                    arrayOf(alertId.toString()),
+                )
+            } catch (_: Exception) {
+                // 删也失败就只撤通知，下次广播可能再提醒，不崩。
+            }
         }
     }
 
@@ -200,6 +292,7 @@ class EventReminderReceiver : BroadcastReceiver() {
         context: Context,
         selection: String,
         args: Array<String>,
+        sortOrder: String = "${CalendarContract.CalendarAlerts.ALARM_TIME} ASC",
     ): List<AlertInfo> {
         // 方法内守卫：既防权限中途被撤销，也让 lint MissingPermission 看到检查点。
         if (
@@ -222,7 +315,7 @@ class EventReminderReceiver : BroadcastReceiver() {
                 ),
                 selection,
                 args,
-                "${CalendarContract.CalendarAlerts.ALARM_TIME} ASC",
+                sortOrder,
             )?.use { cursor ->
                 fun longOrNull(column: String): Long? {
                     val index = cursor.getColumnIndex(column)
@@ -305,17 +398,18 @@ class EventReminderReceiver : BroadcastReceiver() {
         }
     }
 
-    private fun notify(context: Context, alert: AlertInfo) {
+    /** 发一条提醒通知；无通知权限/发不出去返回 false（调用方据此不写 fired）。 */
+    private fun notify(context: Context, alert: AlertInfo): Boolean {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.POST_NOTIFICATIONS,
             ) != PackageManager.PERMISSION_GRANTED
         ) {
-            return
+            return false
         }
         val manager = context.getSystemService(NotificationManager::class.java)
-            ?: return
+            ?: return false
         // 独立渠道（与特殊日提醒分开，系统设置里可单独关）；
         // 振动/不振动分两渠道，理由同 SpecialDayReminder。
         val vibrate = SettingsStore.current(context).reminderVibrate
@@ -337,6 +431,23 @@ class EventReminderReceiver : BroadcastReceiver() {
         } else {
             "$timeText · ${alert.location}"
         }
+        // 点通知本体：直接打开 MainActivity 并带 alertId，由它关闭该条；
+        // 不走广播跳板（Android 12 起会被拦截）。CLEAR_TOP + SINGLE_TOP
+        // 让已有实例走 onNewIntent，没有实例走 onCreate，两边都处理。
+        val openIntent = Intent(context, MainActivity::class.java)
+            .setData(alertUri(alert.alertId, "open"))
+            .putExtra(EXTRA_ALERT_ID, alert.alertId)
+            .addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP,
+            )
+        val openPendingIntent = PendingIntent.getActivity(
+            context,
+            OPEN_REQUEST_CODE_BASE + requestOffset(alert.alertId),
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
         val notification = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(alert.title)
@@ -345,14 +456,7 @@ class EventReminderReceiver : BroadcastReceiver() {
             .apply {
                 if (vibrate) setVibrate(longArrayOf(0, 250, 150, 250))
             }
-            .setContentIntent(
-                actionPendingIntent(
-                    context,
-                    alert.alertId,
-                    ACTION_OPEN,
-                    OPEN_REQUEST_CODE_BASE,
-                ),
-            )
+            .setContentIntent(openPendingIntent)
             .setDeleteIntent(
                 actionPendingIntent(
                     context,
@@ -382,8 +486,13 @@ class EventReminderReceiver : BroadcastReceiver() {
                 ),
             )
             .build()
-        NotificationManagerCompat.from(context)
-            .notify(NOTIFICATION_ID_BASE + requestOffset(alert.alertId), notification)
+        return try {
+            NotificationManagerCompat.from(context)
+                .notify(NOTIFICATION_ID_BASE + requestOffset(alert.alertId), notification)
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun timeLabel(alert: AlertInfo): String {
@@ -407,13 +516,14 @@ class EventReminderReceiver : BroadcastReceiver() {
         }
     }
 
+    /** 自定义动作 PendingIntent：一律指向 exported=false 的动作接收器。 */
     private fun actionPendingIntent(
         context: Context,
         alertId: Long,
         action: String,
         requestCodeBase: Int,
     ): PendingIntent {
-        val intent = Intent(context, EventReminderReceiver::class.java)
+        val intent = Intent(context, EventReminderActionReceiver::class.java)
             .setAction(action)
             .setData(alertUri(alertId, action.substringAfterLast('.').lowercase()))
             .putExtra(EXTRA_ALERT_ID, alertId)
@@ -436,28 +546,4 @@ class EventReminderReceiver : BroadcastReceiver() {
     /** requestCode/通知 id 偏移：与特殊日提醒的基数（0/10亿/11亿）错开。 */
     private fun requestOffset(alertId: Long): Int =
         Math.floorMod(alertId, 90_000_000L).toInt()
-
-    private companion object {
-        const val CHANNEL_ID = "event_reminders"
-        const val CHANNEL_ID_VIBRATE = "event_reminders_vibrate"
-        const val EXTRA_ALERT_ID = "event_alert_id"
-        const val SNOOZE_MINUTES = 10L
-        const val MAX_NOTIFICATIONS = 20
-        const val DUE_WINDOW_MILLIS = 7L * 24 * 60 * 60 * 1000
-
-        const val ACTION_SNOOZE =
-            "io.github.minglaiyo.calendar.action.SNOOZE_EVENT_REMINDER"
-        const val ACTION_SNOOZE_FIRE =
-            "io.github.minglaiyo.calendar.action.SNOOZE_FIRE_EVENT_REMINDER"
-        const val ACTION_DISMISS =
-            "io.github.minglaiyo.calendar.action.DISMISS_EVENT_REMINDER"
-        const val ACTION_OPEN =
-            "io.github.minglaiyo.calendar.action.OPEN_EVENT_REMINDER"
-
-        const val SNOOZE_REQUEST_CODE_BASE = 1_200_000_000
-        const val DISMISS_REQUEST_CODE_BASE = 1_300_000_000
-        const val SNOOZE_FIRE_REQUEST_CODE_BASE = 1_400_000_000
-        const val OPEN_REQUEST_CODE_BASE = 1_500_000_000
-        const val NOTIFICATION_ID_BASE = 1_600_000_000
-    }
 }

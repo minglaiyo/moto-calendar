@@ -58,7 +58,8 @@
         </receiver>
 
         <!-- 系统日程提醒：CalendarProvider 到点广播 EVENT_REMINDER，
-             由本应用查 CalendarAlerts 发通知（设置可关，避免重复提醒）。 -->
+             由本应用查 CalendarAlerts 发通知（设置可关，避免重复提醒）。
+             只收系统广播，故 exported=true；自定义动作不在这里。 -->
         <receiver
             android:name=".reminder.EventReminderReceiver"
             android:exported="true">
@@ -67,6 +68,11 @@
                 <data android:scheme="content" />
             </intent-filter>
         </receiver>
+        <!-- 日程提醒通知的自定义动作（稍后/关闭/稍后到点）：只收本应用
+             PendingIntent 的显式广播，exported=false 防其它应用伪造关闭。 -->
+        <receiver
+            android:name=".reminder.EventReminderActionReceiver"
+            android:exported="false" />
 
         <!-- 监听系统日历内容变化，刷新小部件（JobScheduler 内容 URI 触发器）。 -->
         <service

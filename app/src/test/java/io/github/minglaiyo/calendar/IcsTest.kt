@@ -1,9 +1,12 @@
 package io.github.minglaiyo.calendar
 
 import io.github.minglaiyo.calendar.domain.Ics
+import io.github.minglaiyo.calendar.data.CalendarEvent
 import io.github.minglaiyo.calendar.domain.IcsEvent
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.ZoneOffset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -311,5 +314,216 @@ class IcsTest {
         assertEquals(uids.size, uids.distinct().size)
         // 同一事件生成 UID 稳定不变。
         assertEquals(uidOf(base), uidOf(base.copy()))
+    }
+
+    @Test
+    fun cancelledExceptionExportsAsMasterExdateWithSharedUid() {
+        // 本地导出形态：主事件/例外行都无 UID，靠 localId/masterLocalId 关联；
+        // 取消例外带 original instance time，正常例外自带异 UID 也要被纠正。
+        val master = IcsEvent(
+            title = "周会",
+            start = LocalDateTime.of(2026, 12, 27, 9, 0),
+            end = LocalDateTime.of(2026, 12, 27, 10, 0),
+            timeZoneId = "Asia/Shanghai",
+            rrule = "FREQ=DAILY;COUNT=5",
+            localId = 42L,
+        )
+        val cancelled = master.copy(
+            start = LocalDateTime.of(2026, 12, 28, 9, 0),
+            end = LocalDateTime.of(2026, 12, 28, 10, 0),
+            rrule = null,
+            recurrenceIdMillis = Instant.parse("2026-12-28T01:00:00Z").toEpochMilli(),
+            cancelled = true,
+            localId = 43L,
+            masterLocalId = 42L,
+        )
+        val moved = master.copy(
+            uid = "stale-other-uid",
+            start = LocalDateTime.of(2026, 12, 29, 11, 0),
+            end = LocalDateTime.of(2026, 12, 29, 12, 0),
+            rrule = null,
+            recurrenceIdMillis = Instant.parse("2026-12-29T01:00:00Z").toEpochMilli(),
+            localId = 44L,
+            masterLocalId = 42L,
+        )
+        val generated = Ics.generate(listOf(master, cancelled, moved), nowMillis = 0L)
+        // 取消例外不单独出现，转成主事件 EXDATE（上海 12-28 09:00 = UTC 01:00）。
+        assertTrue(generated.contains("EXDATE:20261228T010000Z"))
+        assertTrue(!generated.contains("STATUS"))
+        assertEquals(2, generated.split("BEGIN:VEVENT").size - 1)
+        // 主事件与例外行 UID 一致，且由主事件行 id 稳定派生。
+        val uids = generated.lines().filter { it.startsWith("UID:") }
+        assertEquals(
+            listOf("UID:moto-event-42@moto-calendar", "UID:moto-event-42@moto-calendar"),
+            uids,
+        )
+        // 往返：解析后仍是主事件（带 EXDATE）+ 正常例外（同 UID）。
+        val parsed = Ics.parse(generated)
+        assertEquals(2, parsed.size)
+        assertEquals("20261228T010000Z", parsed[0].exdate)
+        assertEquals(parsed[0].uid, parsed[1].uid)
+        assertEquals(moved.recurrenceIdMillis, parsed[1].recurrenceIdMillis)
+    }
+
+    @Test
+    fun parseCancelledExceptionMergesToExdateAndWholeCancelledSkipped() {
+        val text = """
+            BEGIN:VCALENDAR
+            VERSION:2.0
+            BEGIN:VEVENT
+            UID:series-1
+            DTSTART;TZID=Asia/Shanghai:20261227T090000
+            DTEND;TZID=Asia/Shanghai:20261227T100000
+            RRULE:FREQ=DAILY;COUNT=5
+            EXDATE:20261230T010000Z
+            SUMMARY:周会
+            END:VEVENT
+            BEGIN:VEVENT
+            UID:series-1
+            DTSTART;TZID=Asia/Shanghai:20261228T090000
+            DTEND;TZID=Asia/Shanghai:20261228T100000
+            RECURRENCE-ID;TZID=Asia/Shanghai:20261228T090000
+            STATUS:CANCELLED
+            SUMMARY:周会
+            END:VEVENT
+            BEGIN:VEVENT
+            UID:series-1
+            RECURRENCE-ID;TZID=Asia/Shanghai:20261230T090000
+            STATUS:CANCELLED
+            SUMMARY:周会
+            END:VEVENT
+            BEGIN:VEVENT
+            UID:gone-1
+            DTSTART;TZID=Asia/Shanghai:20261227T090000
+            DTEND;TZID=Asia/Shanghai:20261227T100000
+            STATUS:CANCELLED
+            SUMMARY:整条取消
+            END:VEVENT
+            BEGIN:VEVENT
+            UID:orphan-1
+            DTSTART;TZID=Asia/Shanghai:20261228T090000
+            DTEND;TZID=Asia/Shanghai:20261228T100000
+            RECURRENCE-ID;TZID=Asia/Shanghai:20261228T090000
+            STATUS:CANCELLED
+            SUMMARY:找不到主事件的取消例外
+            END:VEVENT
+            END:VCALENDAR
+        """.trimIndent()
+        val events = Ics.parse(text)
+        // 只剩主事件；取消例外（含无 DTSTART 的一条）并入 EXDATE 并去重，
+        // 整条取消与孤儿取消例外都不显示为事件。
+        assertEquals(1, events.size)
+        assertEquals("series-1", events[0].uid)
+        assertEquals("20261230T010000Z,20261228T010000Z", events[0].exdate)
+        assertTrue(!events[0].cancelled)
+    }
+
+    @Test
+    fun parseCancelledAllDayExceptionBecomesDateExdate() {
+        val text = """
+            BEGIN:VCALENDAR
+            BEGIN:VEVENT
+            UID:allday-1
+            DTSTART;VALUE=DATE:20270101
+            DTEND;VALUE=DATE:20270102
+            RRULE:FREQ=DAILY;COUNT=3
+            SUMMARY:全天系列
+            END:VEVENT
+            BEGIN:VEVENT
+            UID:allday-1
+            DTSTART;VALUE=DATE:20270102
+            DTEND;VALUE=DATE:20270103
+            RECURRENCE-ID;VALUE=DATE:20270102
+            STATUS:CANCELLED
+            SUMMARY:全天系列
+            END:VEVENT
+            END:VCALENDAR
+        """.trimIndent()
+        val events = Ics.parse(text)
+        assertEquals(1, events.size)
+        assertEquals("20270102", events[0].exdate)
+        val generated = Ics.generate(events, nowMillis = 0L)
+        assertTrue(generated.contains("EXDATE;VALUE=DATE:20270102"))
+    }
+
+    @Test
+    fun generateWritesVtimezoneForUsedZones() {
+        val events = listOf(
+            IcsEvent(
+                uid = "sh-1",
+                title = "上海",
+                start = LocalDateTime.of(2026, 12, 27, 9, 0),
+                end = LocalDateTime.of(2026, 12, 27, 10, 0),
+                timeZoneId = "Asia/Shanghai",
+            ),
+            IcsEvent(
+                uid = "ny-1",
+                title = "纽约",
+                start = LocalDateTime.of(2026, 7, 1, 9, 0),
+                end = LocalDateTime.of(2026, 7, 1, 10, 0),
+                timeZoneId = "America/New_York",
+            ),
+            IcsEvent(
+                uid = "in-1",
+                title = "印度",
+                start = LocalDateTime.of(2026, 12, 27, 9, 0),
+                end = LocalDateTime.of(2026, 12, 27, 10, 0),
+                timeZoneId = "Asia/Kolkata",
+            ),
+        )
+        val generated = Ics.generate(events, nowMillis = 0L)
+        // 固定偏移时区：单个 STANDARD。
+        assertTrue(generated.contains("BEGIN:VTIMEZONE\r\nTZID:Asia/Shanghai"))
+        assertTrue(generated.contains("TZOFFSETTO:+0800"))
+        assertTrue(generated.contains("TZID:Asia/Kolkata"))
+        assertTrue(generated.contains("TZOFFSETTO:+0530"))
+        // 夏令时时区：DAYLIGHT/STANDARD + 每年规则（3 月第 2 个周日 / 11 月第 1 个周日）。
+        assertTrue(generated.contains("TZID:America/New_York"))
+        assertTrue(generated.contains("BEGIN:DAYLIGHT"))
+        assertTrue(generated.contains("RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU"))
+        assertTrue(generated.contains("TZOFFSETTO:-0400"))
+        assertTrue(generated.contains("RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU"))
+        assertTrue(generated.contains("TZOFFSETTO:-0500"))
+        // VTIMEZONE 在 VEVENT 之前，且解析往返不受影响。
+        assertTrue(
+            generated.indexOf("BEGIN:VTIMEZONE") < generated.indexOf("BEGIN:VEVENT"),
+        )
+        assertEquals(events, Ics.parse(generated))
+    }
+
+    @Test
+    fun longEventDatesClipToWindowInsteadOf61Days() {
+        val begin = LocalDate.of(2026, 1, 1).atStartOfDay(ZoneOffset.UTC)
+            .toInstant().toEpochMilli()
+        val end = LocalDate.of(2026, 5, 1).atStartOfDay(ZoneOffset.UTC)
+            .toInstant().toEpochMilli()
+        val event = CalendarEvent(
+            eventId = 1L,
+            title = "长事件",
+            beginMillis = begin,
+            endMillis = end,
+            allDay = false,
+            location = null,
+            color = null,
+        )
+        // 无窗口：展开全程 120 天，不再 61 天截断。
+        assertEquals(120, event.dates(ZoneOffset.UTC).size)
+        // 有窗口：只展开窗口内日期。
+        val february = event.dates(
+            ZoneOffset.UTC,
+            windowStart = LocalDate.of(2026, 2, 1),
+            windowEnd = LocalDate.of(2026, 2, 28),
+        )
+        assertEquals(28, february.size)
+        assertEquals(LocalDate.of(2026, 2, 1), february.first())
+        assertEquals(LocalDate.of(2026, 2, 28), february.last())
+        // 窗口与事件不相交：空。
+        assertTrue(
+            event.dates(
+                ZoneOffset.UTC,
+                windowStart = LocalDate.of(2027, 1, 1),
+                windowEnd = LocalDate.of(2027, 1, 31),
+            ).isEmpty(),
+        )
     }
 }

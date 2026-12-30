@@ -64,6 +64,8 @@ object HolidaySync {
 
     /**
      * 拉取当年与次年数据并落盘（次年未公布时该年拉不到属正常，不算失败）。
+     * 只写 synced 键，不覆盖手动导入：同年有手动数据时生效的仍是手动那份，
+     * 同步数据先存着，手动清除后重新生效（仍算更新成功，不触发退避重试）。
      * 返回成功更新的年份列表；一年都没更新成功返回空列表，旧数据原样保留。
      * 须在后台线程调用。
      */
@@ -72,7 +74,13 @@ object HolidaySync {
         val updated = mutableListOf<Int>()
         for (year in thisYear..thisYear + 1) {
             val pack = fetchYear(year) ?: continue
-            if (HolidayPackStore.save(context, pack.toJson(), pack)) updated += year
+            val saved = HolidayPackStore.save(
+                context,
+                pack.toJson(),
+                pack,
+                HolidayPackStore.Source.SYNCED,
+            )
+            if (saved) updated += year
         }
         if (updated.isNotEmpty()) {
             prefs(context).edit()

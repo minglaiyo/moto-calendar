@@ -81,7 +81,8 @@ object Holidays {
         LocalDate.of(2027, 10, 9) to "国庆节",
     ).toMap()
 
-    // 用户导入的节假日数据包：某年导入后该年以数据包为准（替换内置同年数据）。
+    // 生效的节假日数据包（HolidayPackStore 已按 manual > synced 选好每一年一份）：
+    // 某年有数据包时该年以数据包为准（替换内置同年数据），无数据包年份用内置。
     @Volatile
     private var customRests: List<Range> = emptyList()
 
@@ -91,7 +92,7 @@ object Holidays {
     @Volatile
     private var customYears: Set<Int> = emptySet()
 
-    /** 应用导入的数据包（整体替换）；空列表恢复仅内置数据。 */
+    /** 应用生效数据包（整体替换，优先级已由存储层选好）；空列表恢复仅内置数据。 */
     fun setCustomPacks(packs: List<HolidayPack>) {
         customRests = packs.flatMap { pack ->
             pack.rests.map { Range(it.start, it.end, it.name) }
@@ -102,7 +103,7 @@ object Holidays {
         customYears = packs.map { it.year }.toSet()
     }
 
-    /** 已导入数据包覆盖的年份（升序）。 */
+    /** 生效数据包覆盖的年份（升序）。 */
     fun importedYears(): List<Int> = customYears.sorted()
 
     /** 某日的休/班标记，无标记返回 null。导入年份以内置数据为底不再叠加。 */

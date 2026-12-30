@@ -287,7 +287,10 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 for (event in repository.queryEvents(
                     LocalDate.of(year, 1, 1), LocalDate.of(year, 12, 31),
                 )) {
-                    for (date in event.dates()) if (date.year == year) result += date
+                    for (date in event.dates(
+                        windowStart = LocalDate.of(year, 1, 1),
+                        windowEnd = LocalDate.of(year, 12, 31),
+                    )) if (date.year == year) result += date
                 }
                 result
             }
@@ -385,7 +388,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 val events = repository.queryEvents(from, to)
                 val grouped = mutableMapOf<LocalDate, MutableList<CalendarEvent>>()
                 for (event in events) {
-                    for (date in event.dates()) {
+                    for (date in event.dates(windowStart = from, windowEnd = to)) {
                         grouped.getOrPut(date) { mutableListOf() } += event
                     }
                 }

@@ -8,6 +8,7 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
@@ -21,6 +22,7 @@ import io.github.minglaiyo.calendar.domain.SpecialDay
 import io.github.minglaiyo.calendar.domain.SpecialDays
 import io.github.minglaiyo.calendar.lunar.LunarCalendar
 import io.github.minglaiyo.calendar.widget.WidgetUpdater
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -31,6 +33,14 @@ import java.time.ZoneId
  * 通知带「稍后 10 分钟」action：点后取消本条通知，
  * 10 分钟后再发同一条（可反复稍后）。
  * 有精确闹钟权限走 exact，否则退化为 inexact（可能延迟几分钟）。
+ *
+ * 补发：每条的已排触发时间与最近已送达的触发时间存 SharedPreferences
+ * （trigger_<id> / delivered_<id>）。全量重排时若已排时间已过、未送达
+ * 且在 7 天窗口内，先补发通知再排下一次（一次性条目补发后停排），
+ * 避免 inexact 闹钟延迟期间打开应用把本次提醒覆盖掉、关机错过不补。
+ * 补发/正常触发成功后立刻把 delivered 写为该触发时间（commit），
+ * 且排下一次闹钟用同一 PendingIntent 覆盖待发的延迟闹钟，
+ * 因此同一触发时间不会重复补发、延迟闹钟也不会再响一遍。
  */
 object SpecialDayReminder {
 
@@ -50,35 +60,174 @@ object SpecialDayReminder {
 
     private const val SNOOZE_MINUTES = 10L
 
+    /** 补发状态存储：trigger_<id>=已排触发 millis，delivered_<id>=最近送达的触发 millis。 */
+    private const val STATE_PREFS = "special_day_reminder_state"
+
+    /** 错过多久还补发：超过 7 天的陈年触发不再补，防关机/停用很久后打开刷屏。 */
+    private const val CATCH_UP_WINDOW_MILLIS = 7L * 24 * 60 * 60 * 1000
+
+    /**
+     * 排程/补发/触发处理共用一把锁：闹钟触发与全量重排可能并发
+     * （如 inexact 延迟送达的同时用户打开应用），串行化后
+     * 「查 delivered → 发通知 → 写 delivered → 覆盖闹钟」不可交错，
+     * 同一触发时间只发一次。synchronized 可重入，嵌套调用安全。
+     */
+    private val stateLock = Any()
+
     // snooze 闹钟与通知按钮的 requestCode 基数，与主闹钟（id 本身）错开，
     // 同一条目的三路 PendingIntent 互不覆盖；action 本身也参与区分。
     private const val SNOOZE_REQUEST_CODE_BASE = 1_000_000_000
     private const val SNOOZE_FIRE_REQUEST_CODE_BASE = 1_100_000_000
 
-    /** 全量重排：先按当前列表逐条排，删除的条目靠同 requestCode 覆盖/取消。 */
+    /**
+     * 全量重排：逐条先补发错过未送达的（见类注释）再排下一次，
+     * 并清掉已不在列表里的条目的补发状态（防 id 复用误补发）。
+     * 删除条目的闹钟本身靠 cancel()/同 requestCode 覆盖处理。
+     */
     fun rescheduleAll(context: Context) {
         val appContext = context.applicationContext
         val days = SpecialDayRepository(appContext).load()
-        for (day in days) schedule(appContext, day)
+        pruneState(appContext, days.map { it.id }.toSet())
+        for (day in days) scheduleInternal(appContext, day, catchUp = true)
     }
 
+    /**
+     * 单条排程（新建/编辑/导入保存时调用）：只排下一次并记录已排时间，
+     * 不补发——用户刚改过这条，旧触发时间已不代表当前配置；
+     * 新建一条触发时间已过的也不立刻弹通知。
+     */
     fun schedule(context: Context, day: SpecialDay) {
-        val appContext = context.applicationContext
-        val alarmManager = appContext.getSystemService(AlarmManager::class.java) ?: return
-        val pendingIntent = pendingIntent(appContext, day.id)
-        val triggerAt = SpecialDays.nextReminderAt(
-            day,
-            LocalDateTime.now(),
-            LunarCalendar::lunarToSolar,
-        )
-        if (triggerAt == null) {
-            alarmManager.cancel(pendingIntent)
-            return
+        scheduleInternal(context.applicationContext, day, catchUp = false)
+    }
+
+    /**
+     * 排下一次触发并维护补发状态。[catchUp] 为真（全量重排）时，
+     * 已排时间已过、未送达且在窗口内先补发；补发没发出去
+     * （如无通知权限）则保留旧已排时间，下次全量重排再重试，
+     * 但闹钟照常排下一次/取消，覆盖待发的延迟闹钟防重复响。
+     * [pendingCatchUpTrigger] 是调用方（闹钟触发失败）要求保留的
+     * 待补发触发时间，非 0 时同上保留。
+     */
+    private fun scheduleInternal(
+        appContext: Context,
+        day: SpecialDay,
+        catchUp: Boolean,
+        pendingCatchUpTrigger: Long = 0L,
+    ) {
+        synchronized(stateLock) {
+            val alarmManager =
+                appContext.getSystemService(AlarmManager::class.java) ?: return
+            val prefs = statePrefs(appContext)
+            val now = System.currentTimeMillis()
+            var pendingTrigger = pendingCatchUpTrigger
+            if (catchUp && pendingTrigger <= 0L) {
+                val scheduledTrigger = prefs.getLong(triggerKey(day.id), 0L)
+                val delivered = prefs.getLong(deliveredKey(day.id), 0L)
+                if (scheduledTrigger in 1..now && delivered < scheduledTrigger) {
+                    if (now - scheduledTrigger <= CATCH_UP_WINDOW_MILLIS) {
+                        if (notify(appContext, day, catchUpTriggerMillis = scheduledTrigger)) {
+                            // 送达立刻落盘（commit）：进程随即被杀也不重复补发。
+                            putLongIfChanged(prefs, deliveredKey(day.id), scheduledTrigger)
+                        } else {
+                            pendingTrigger = scheduledTrigger
+                        }
+                    }
+                    // 超过窗口的错过触发不再补发，下面排下一次时
+                    // 已排时间会被覆盖（一次性则清除），不会每次打开都重试。
+                }
+            }
+            val pendingIntent = pendingIntent(appContext, day.id)
+            val triggerAt = SpecialDays.nextReminderAt(
+                day,
+                LocalDateTime.now(),
+                LunarCalendar::lunarToSolar,
+            )
+            if (triggerAt == null) {
+                // 一次性条目已过：补发已在上面完成（或待重试），停排。
+                alarmManager.cancel(pendingIntent)
+                if (pendingTrigger > 0L) {
+                    putLongIfChanged(prefs, triggerKey(day.id), pendingTrigger)
+                } else {
+                    removeIfPresent(prefs, triggerKey(day.id))
+                }
+                return
+            }
+            val triggerMillis = triggerAt.atZone(ZoneId.systemDefault())
+                .toInstant()
+                .toEpochMilli()
+            setAlarm(alarmManager, triggerMillis, pendingIntent)
+            // 记录已排时间供下次重排判断补发；待补发未送达时保留旧值重试，
+            // 闹钟本身已是下一次（同 PendingIntent 覆盖延迟中的旧闹钟）。
+            putLongIfChanged(
+                prefs,
+                triggerKey(day.id),
+                if (pendingTrigger > 0L) pendingTrigger else triggerMillis,
+            )
         }
-        val triggerMillis = triggerAt.atZone(ZoneId.systemDefault())
-            .toInstant()
-            .toEpochMilli()
-        setAlarm(alarmManager, triggerMillis, pendingIntent)
+    }
+
+    /**
+     * 主闹钟触发：发通知、记录送达、续排下一次，整段在锁内与
+     * 全量重排串行，避免延迟送达与打开应用补发各发一遍。
+     * 通知没发出去（无通知权限）时保留本次触发时间待补发重试。
+     */
+    internal fun handleAlarmFired(context: Context, day: SpecialDay) {
+        val appContext = context.applicationContext
+        synchronized(stateLock) {
+            val prefs = statePrefs(appContext)
+            val now = System.currentTimeMillis()
+            val scheduledTrigger = prefs.getLong(triggerKey(day.id), 0L)
+            // 本次送达对应的触发时间：已排时间在过去就以它为准；
+            // 缺失（旧版本排的闹钟）或在未来（改过系统时间等）时以现在计，
+            // 续排的下一次触发晚于它，错过时仍能正常补发。
+            val firedTrigger = if (scheduledTrigger in 1..now) scheduledTrigger else now
+            if (notify(appContext, day)) {
+                putLongIfChanged(prefs, deliveredKey(day.id), firedTrigger)
+                scheduleInternal(appContext, day, catchUp = false)
+            } else {
+                scheduleInternal(
+                    appContext,
+                    day,
+                    catchUp = false,
+                    pendingCatchUpTrigger = firedTrigger,
+                )
+            }
+        }
+    }
+
+    private fun statePrefs(context: Context): SharedPreferences =
+        context.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE)
+
+    private fun triggerKey(id: Long): String = "trigger_$id"
+
+    private fun deliveredKey(id: Long): String = "delivered_$id"
+
+    /** 值变化才写并 commit：状态要扛进程被杀，重排常态无变化不落盘。 */
+    private fun putLongIfChanged(prefs: SharedPreferences, key: String, value: Long) {
+        if (prefs.getLong(key, 0L) == value) return
+        prefs.edit().putLong(key, value).commit()
+    }
+
+    private fun removeIfPresent(prefs: SharedPreferences, key: String) {
+        if (!prefs.contains(key)) return
+        prefs.edit().remove(key).commit()
+    }
+
+    /** 清掉已不在当前列表里的条目的补发状态。 */
+    private fun pruneState(appContext: Context, liveIds: Set<Long>) {
+        synchronized(stateLock) {
+            val prefs = statePrefs(appContext)
+            val staleKeys = prefs.all.keys.filter { key ->
+                val id = key.removePrefix("trigger_")
+                    .removePrefix("delivered_")
+                    .toLongOrNull()
+                id == null || id !in liveIds
+            }
+            if (staleKeys.isEmpty()) return
+            val editor = prefs.edit()
+            staleKeys.forEach { editor.remove(it) }
+            editor.commit()
+        }
     }
 
     /**
@@ -111,11 +260,22 @@ object SpecialDayReminder {
 
     fun cancel(context: Context, id: Long) {
         val appContext = context.applicationContext
-        val alarmManager = appContext.getSystemService(AlarmManager::class.java) ?: return
-        alarmManager.cancel(pendingIntent(appContext, id))
-        // 删除条目时待发的稍后提醒一并取消，通知也撤掉。
-        alarmManager.cancel(snoozeFirePendingIntent(appContext, id))
-        NotificationManagerCompat.from(appContext).cancel(id.toInt())
+        synchronized(stateLock) {
+            val alarmManager =
+                appContext.getSystemService(AlarmManager::class.java) ?: return
+            alarmManager.cancel(pendingIntent(appContext, id))
+            // 删除条目时待发的稍后提醒一并取消，通知也撤掉。
+            alarmManager.cancel(snoozeFirePendingIntent(appContext, id))
+            NotificationManagerCompat.from(appContext).cancel(id.toInt())
+            // 补发状态一并清掉：删除/恢复备份覆盖后 id 复用时不误补发旧触发。
+            val prefs = statePrefs(appContext)
+            if (prefs.contains(triggerKey(id)) || prefs.contains(deliveredKey(id))) {
+                prefs.edit()
+                    .remove(triggerKey(id))
+                    .remove(deliveredKey(id))
+                    .commit()
+            }
+        }
     }
 
     /**
@@ -179,7 +339,18 @@ object SpecialDayReminder {
 
     internal fun extraId(intent: Intent): Long = intent.getLongExtra(EXTRA_ID, -1L)
 
-    internal fun notify(context: Context, day: SpecialDay) {
+    /**
+     * 发一条特殊日通知；无通知权限/发不出去返回 false，
+     * 调用方据此不记送达、留待补发重试。
+     * [catchUpTriggerMillis] 非 0 表示补发错过的触发：文案按那次
+     * 发生的日期算（触发日 + 提前天数），迟到几天也不误报
+     * 「还有 362 天」指下一次发生。
+     */
+    internal fun notify(
+        context: Context,
+        day: SpecialDay,
+        catchUpTriggerMillis: Long = 0L,
+    ): Boolean {
         val appContext = context.applicationContext
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(
@@ -187,10 +358,10 @@ object SpecialDayReminder {
                 Manifest.permission.POST_NOTIFICATIONS,
             ) != PackageManager.PERMISSION_GRANTED
         ) {
-            return
+            return false
         }
         val manager = appContext.getSystemService(NotificationManager::class.java)
-            ?: return
+            ?: return false
         val vibrate = SettingsStore.current(appContext).reminderVibrate
         val channelId = if (vibrate) CHANNEL_ID_VIBRATE else CHANNEL_ID
         val channel = NotificationChannel(
@@ -204,7 +375,18 @@ object SpecialDayReminder {
         }
         manager.createNotificationChannel(channel)
         val today = LocalDate.now()
-        val occurrence = SpecialDays.nextOccurrence(day, today, LunarCalendar::lunarToSolar)
+        // 补发时以原触发对应的发生日为参照找那次发生，其余以今天为准。
+        val referenceDate = if (catchUpTriggerMillis > 0L) {
+            val daysBefore = if (day.isReminder) 0 else day.remindDaysBefore
+            Instant.ofEpochMilli(catchUpTriggerMillis)
+                .atZone(ZoneId.systemDefault())
+                .toLocalDate()
+                .plusDays(daysBefore.toLong())
+        } else {
+            today
+        }
+        val occurrence =
+            SpecialDays.nextOccurrence(day, referenceDate, LunarCalendar::lunarToSolar)
         val title = when {
             day.isReminder -> {
                 val time = "%02d:%02d".format(
@@ -228,6 +410,15 @@ object SpecialDayReminder {
                 }
             }
             occurrence != null && occurrence.date == today -> {
+                val years = SpecialDays.yearsLabel(occurrence)
+                if (years.isEmpty()) {
+                    "${day.name} · ${SpecialDays.kindLabel(day.kind)}"
+                } else {
+                    "${day.name} · $years"
+                }
+            }
+            occurrence != null && occurrence.date.isBefore(today) -> {
+                // 补发迟到、发生日已过：只报名称与周年/年龄，不报距下一次的天数。
                 val years = SpecialDays.yearsLabel(occurrence)
                 if (years.isEmpty()) {
                     "${day.name} · ${SpecialDays.kindLabel(day.kind)}"
@@ -268,8 +459,13 @@ object SpecialDayReminder {
                 snoozePendingIntent(appContext, day.id),
             )
             .build()
-        NotificationManagerCompat.from(appContext)
-            .notify(day.id.toInt(), notification)
+        return try {
+            NotificationManagerCompat.from(appContext)
+                .notify(day.id.toInt(), notification)
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 }
 
@@ -295,8 +491,8 @@ class SpecialDayReceiver : BroadcastReceiver() {
             else -> {
                 val day = SpecialDayRepository(context).load()
                     .firstOrNull { it.id == id } ?: return
-                SpecialDayReminder.notify(context, day)
-                SpecialDayReminder.schedule(context, day)
+                // 发通知+记送达+续排整段串行，防与全量重排补发重复。
+                SpecialDayReminder.handleAlarmFired(context, day)
             }
         }
     }

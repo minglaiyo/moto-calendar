@@ -23,8 +23,19 @@ data class CalendarEvent(
     /** 事件颜色（ARGB），系统未给时为 null，UI 用主题色兜底。 */
     val color: Int?,
 ) {
-    /** 事件覆盖的公历日期（跨天展开；结束恰在午夜不占次日）。 */
-    fun dates(zone: ZoneId = ZoneId.systemDefault()): List<LocalDate> {
+    /**
+     * 事件覆盖的公历日期（跨天展开；结束恰在午夜不占次日）。
+     * 给了查询窗口 [windowStart]..[windowEnd]（含）就按窗口裁剪，
+     * 超过 61 天的长事件在窗口内不再被截断；调用方应传自己查询
+     * Instances 时用的窗口。无窗口时展开全程，仅以
+     * [MAX_UNWINDOWED_SPAN_DAYS] 防异常数据的超长跨度把列表撑爆
+     * （重复实例本身已由查询窗口展开，不会无限）。
+     */
+    fun dates(
+        zone: ZoneId = ZoneId.systemDefault(),
+        windowStart: LocalDate? = null,
+        windowEnd: LocalDate? = null,
+    ): List<LocalDate> {
         val effectiveZone = if (allDay) ZoneOffset.UTC else zone
         val start = Instant.ofEpochMilli(beginMillis).atZone(effectiveZone).toLocalDate()
         var end = Instant.ofEpochMilli(endMillis).atZone(effectiveZone).toLocalDate()
@@ -33,11 +44,20 @@ data class CalendarEvent(
             end = end.minusDays(1)
         }
         if (end.isBefore(start)) end = start
-        // 超长事件封顶展开，避免议程被一条事件刷屏。
-        val cappedEnd = minOf(end, start.plusDays(61))
-        return generateSequence(start) { it.plusDays(1) }
-            .takeWhile { !it.isAfter(cappedEnd) }
+        val from = maxOf(start, windowStart ?: start)
+        val to = minOf(
+            end,
+            windowEnd ?: minOf(end, start.plusDays(MAX_UNWINDOWED_SPAN_DAYS)),
+        )
+        if (to.isBefore(from)) return emptyList()
+        return generateSequence(from) { it.plusDays(1) }
+            .takeWhile { !it.isAfter(to) }
             .toList()
+    }
+
+    private companion object {
+        /** 无查询窗口时的展开安全上限（约 10 年），正常长事件不受影响。 */
+        const val MAX_UNWINDOWED_SPAN_DAYS = 3660L
     }
 }
 

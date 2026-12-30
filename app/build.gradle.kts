@@ -14,6 +14,8 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
+        // androidTest 设备测试（农历 ICU 换算等宿主机跑不了的用例）。
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // 只保留 arm64-v8a（用户 2026-12-27 定）。
         ndk {
@@ -99,4 +101,8 @@ dependencies {
     implementation(libs.compose.material.icons)
 
     testImplementation(libs.junit)
+
+    // 设备测试最小依赖（字面坐标，未动版本目录；只进 androidTest，不进正式包）。
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
 }

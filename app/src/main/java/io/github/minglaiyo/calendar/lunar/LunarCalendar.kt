@@ -176,9 +176,11 @@ object LunarCalendar {
     /**
      * 月格小字：节日优先，其次初一显示月名，其余显示农历日。
      * [isEve] 由调用方按公历日期算好传入，保持本函数纯净可测。
+     * [showFestival] 为 false（节日开关关）时不显示农历节日名（含除夕），
+     * 只回落到月名/农历日，月视图与小组件共用此口径。
      */
-    fun cellLabel(lunar: LunarDate, isEve: Boolean): String {
-        festivalName(lunar, isEve)?.let { return it }
+    fun cellLabel(lunar: LunarDate, isEve: Boolean, showFestival: Boolean = true): String {
+        if (showFestival) festivalName(lunar, isEve)?.let { return it }
         if (lunar.day == 1) return monthName(lunar.month, lunar.isLeapMonth)
         return dayName(lunar.day)
     }

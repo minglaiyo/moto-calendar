@@ -417,9 +417,10 @@ internal fun DayCell(
         Text(
             // 小字优先级：农历节日 > 节气 > 农历日；开关关掉的来源不显示。
             text = when {
-                festival && lunar != null -> LunarCalendar.cellLabel(lunar, eve)
+                festival && lunar != null -> LunarCalendar.cellLabel(lunar, eve, showFestival)
                 solarTerm != null -> solarTerm
-                showLunar && lunar != null -> LunarCalendar.cellLabel(lunar, eve)
+                // 节日开关关时 cellLabel 不回节日名，只显示月名/农历日。
+                showLunar && lunar != null -> LunarCalendar.cellLabel(lunar, eve, showFestival)
                 else -> ""
             },
             fontSize = 11.sp,

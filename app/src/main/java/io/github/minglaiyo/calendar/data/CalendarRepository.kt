@@ -12,6 +12,7 @@ import android.provider.CalendarContract
 import androidx.core.content.ContextCompat
 import io.github.minglaiyo.calendar.domain.EventDraft
 import io.github.minglaiyo.calendar.domain.EventReminder
+import io.github.minglaiyo.calendar.domain.Ics
 import io.github.minglaiyo.calendar.domain.IcsEvent
 import io.github.minglaiyo.calendar.domain.RepeatState
 import io.github.minglaiyo.calendar.domain.SearchQuery
@@ -663,7 +664,10 @@ class CalendarRepository(private val context: Context) {
      * 已删除（DELETED=1）的跳过；上限 5000 条防异常数据把文件撑爆，
      * 超出时 [ExportResult.truncated] 为 true，UI 须提示用户导出不完整。
      * 例外实例行（ORIGINAL_ID 非空）带 recurrenceIdMillis =
-     * ORIGINAL_INSTANCE_TIME，导出为带 RECURRENCE-ID 的 VEVENT。
+     * ORIGINAL_INSTANCE_TIME，导出为带 RECURRENCE-ID 的 VEVENT，
+     * 并与主事件共用 UID（本地无 UID 时由主事件行 id 派生，见
+     * Ics.generate）。STATUS 为取消的例外行不作为正常事件导出，
+     * 转成主事件 EXDATE；整条取消的系列不导出。
      *
      * 无权限/查询失败抛异常（不回空列表冒充导出成功），UI 捕获后报失败。
      */
@@ -688,6 +692,7 @@ class CalendarRepository(private val context: Context) {
             CalendarContract.Events.EXDATE,
             CalendarContract.Events.ORIGINAL_ID,
             CalendarContract.Events.ORIGINAL_INSTANCE_TIME,
+            CalendarContract.Events.STATUS,
             CalendarContract.Events._ID,
         )
         val events = mutableListOf<IcsEvent>()
@@ -731,6 +736,8 @@ class CalendarRepository(private val context: Context) {
                 }
                 val eventId = longOrNull(CalendarContract.Events._ID) ?: 0L
                 val originalId = longOrNull(CalendarContract.Events.ORIGINAL_ID)
+                val cancelled = longOrNull(CalendarContract.Events.STATUS) ==
+                    CalendarContract.Events.STATUS_CANCELED.toLong()
                 events += IcsEvent(
                     uid = stringOrNull(CalendarContract.Events.UID_2445)
                         ?.takeIf { it.isNotBlank() },
@@ -754,13 +761,21 @@ class CalendarRepository(private val context: Context) {
                     reminderMinutes = queryReminders(eventId).map { it.minutes },
                     recurrenceIdMillis = if (originalId != null) {
                         longOrNull(CalendarContract.Events.ORIGINAL_INSTANCE_TIME)
+                            // 取消例外缺 ORIGINAL_INSTANCE_TIME 时用其
+                            // DTSTART 兜底原实例时刻，否则 EXDATE 无从生成、
+                            // 已删单次导入后会复活。
+                            ?: if (cancelled) startMillis else null
                     } else {
                         null
                     },
+                    cancelled = cancelled,
+                    localId = eventId.takeIf { it != 0L },
+                    masterLocalId = originalId,
                 )
             }
         }
-        return ExportResult(events, truncated)
+        // 取消例外并入主事件 EXDATE 后再返回，条数与实际导出一致。
+        return ExportResult(Ics.mergeCancelledExceptions(events), truncated)
     }
 
     /**
@@ -782,7 +797,9 @@ class CalendarRepository(private val context: Context) {
      * 带 RECURRENCE-ID 的例外实例按 Provider 例外机制导入
      * （ORIGINAL_ID 指向同 UID 主事件 + ORIGINAL_INSTANCE_TIME），
      * 不被 UID 去重跳过，同例外已存在则跳过；找不到主事件时按普通事件导入。
-     * 重复导入同一文件不会翻倍。RRULE/RDATE/EXDATE 原样写入。
+     * 重复导入同一文件不会翻倍。RRULE/RDATE/EXDATE 原样写入；
+     * 主事件因重复被跳过时，文件里的 EXDATE 仍合并进已有主事件，
+     * 取消例外（STATUS:CANCELLED）转已有主事件 EXDATE，不落成事件行。
      */
     fun importIcsEvents(events: List<IcsEvent>, calendarId: Long): ImportResult {
         if (ContextCompat.checkSelfPermission(
@@ -798,6 +815,10 @@ class CalendarRepository(private val context: Context) {
         val masterByUid = mutableMapOf<String, Pair<Long, Long>>()
         // 已存在的例外：(ORIGINAL_ID, ORIGINAL_INSTANCE_TIME)。
         val existingExceptions = mutableSetOf<Pair<Long, Long>>()
+        // 主事件行 id -> 现有 EXDATE（合并取消例外/文件 EXDATE 用）。
+        val exdateByMasterId = mutableMapOf<Long, String?>()
+        // 内容键 -> 已有主事件（行 id + EXDATE），无 UID 去重时也能并 EXDATE。
+        val existingByKey = mutableMapOf<String, Pair<Long, String?>>()
         try {
             queryExistingForImport(calendarId) { row ->
                 val key = importKey(row.title, row.startMillis, row.endMillis, row.location)
@@ -805,6 +826,12 @@ class CalendarRepository(private val context: Context) {
                 if (row.originalId != null && row.originalInstanceTime != null) {
                     existingExceptions += row.originalId to row.originalInstanceTime
                 } else {
+                    if (row.id !in exdateByMasterId) {
+                        exdateByMasterId[row.id] = row.exdate
+                    }
+                    if (key !in existingByKey) {
+                        existingByKey[key] = row.id to row.exdate
+                    }
                     val uid = row.uid
                     if (!uid.isNullOrBlank()) {
                         existingUids += uid
@@ -824,10 +851,40 @@ class CalendarRepository(private val context: Context) {
         var skipped = 0
         var failed = 0
 
-        // 先导主事件、后导例外实例：文件里例外排在主事件前面也能找到关联。
-        val ordered = events.filter { it.recurrenceIdMillis == null } +
-            events.filter { it.recurrenceIdMillis != null }
+        // 先导主事件、后导例外实例、最后处理取消例外（并 EXDATE）：
+        // 文件里例外排在主事件前面也能找到关联。解析层已把同文件内的
+        // 取消例外并入主事件 EXDATE，这里处理的是主事件只在库里、
+        // 或调用方直接传入的取消行。
+        val ordered = events.filter { it.recurrenceIdMillis == null && !it.cancelled } +
+            events.filter { it.recurrenceIdMillis != null && !it.cancelled } +
+            events.filter { it.cancelled }
         for (event in ordered) {
+            if (event.cancelled) {
+                val recurrenceId = event.recurrenceIdMillis
+                val master = if (recurrenceId != null) {
+                    event.uid?.let { masterByUid[it] }
+                } else {
+                    null
+                }
+                if (recurrenceId == null || master == null) {
+                    // 整条取消/找不到主事件：跳过，绝不落成正常事件。
+                    skipped++
+                    continue
+                }
+                val mergedExdate = Ics.mergeExdateValues(
+                    exdateByMasterId[master.first],
+                    Ics.exdateToken(recurrenceId, event.allDay),
+                )
+                when {
+                    mergedExdate == exdateByMasterId[master.first] -> skipped++
+                    updateExdate(master.first, mergedExdate) -> {
+                        imported++
+                        exdateByMasterId[master.first] = mergedExdate
+                    }
+                    else -> failed++
+                }
+                continue
+            }
             val draft = event.toDraft(calendarId)
             val key = importKey(
                 event.title,
@@ -884,6 +941,27 @@ class CalendarRepository(private val context: Context) {
             val uidDuplicate = recurrenceId == null &&
                 event.uid != null && event.uid in existingUids
             if (uidDuplicate || key in existingKeys) {
+                // 主事件已存在被跳过时，文件里的 EXDATE 仍要并进已有
+                // 主事件，否则已取消的单次会在已有系列里复活。
+                if (recurrenceId == null && event.exdate != null) {
+                    val existing = event.uid?.let { masterByUid[it] }
+                        ?.let { it.first to exdateByMasterId[it.first] }
+                        ?: existingByKey[key]
+                    if (existing != null) {
+                        val mergedExdate = Ics.mergeExdateValues(
+                            existing.second,
+                            event.exdate,
+                        )
+                        if (mergedExdate != existing.second &&
+                            updateExdate(existing.first, mergedExdate)
+                        ) {
+                            exdateByMasterId[existing.first] = mergedExdate
+                            if (existingByKey[key]?.first == existing.first) {
+                                existingByKey[key] = existing.first to mergedExdate
+                            }
+                        }
+                    }
+                }
                 skipped++
                 continue
             }
@@ -897,6 +975,11 @@ class CalendarRepository(private val context: Context) {
             } else {
                 imported++
                 existingKeys += key
+                if (recurrenceId == null) {
+                    // EXDATE 已随主事件写入；登记供后续取消例外合并。
+                    exdateByMasterId[id] = event.exdate
+                    if (key !in existingByKey) existingByKey[key] = id to event.exdate
+                }
                 val uid = event.uid
                 if (!uid.isNullOrBlank()) {
                     existingUids += uid
@@ -935,6 +1018,26 @@ class CalendarRepository(private val context: Context) {
         null
     }
 
+    /** 把合并后的 EXDATE 写回已有主事件行；成功返回 true。 */
+    private fun updateExdate(eventId: Long, exdate: String?): Boolean = try {
+        val uri = ContentUris.withAppendedId(
+            CalendarContract.Events.CONTENT_URI,
+            eventId,
+        )
+        val values = ContentValues().apply {
+            if (exdate.isNullOrBlank()) {
+                putNull(CalendarContract.Events.EXDATE)
+            } else {
+                put(CalendarContract.Events.EXDATE, exdate)
+            }
+        }
+        context.contentResolver.update(uri, values, null, null) > 0
+    } catch (_: SecurityException) {
+        false
+    } catch (_: IllegalArgumentException) {
+        false
+    }
+
     /** 目标日历内一行已有事件（导入去重/例外关联用）。 */
     private data class ExistingRow(
         val id: Long,
@@ -945,6 +1048,7 @@ class CalendarRepository(private val context: Context) {
         val location: String?,
         val originalId: Long?,
         val originalInstanceTime: Long?,
+        val exdate: String?,
     )
 
     /**
@@ -972,6 +1076,7 @@ class CalendarRepository(private val context: Context) {
             CalendarContract.Events.ALL_DAY,
             CalendarContract.Events.ORIGINAL_ID,
             CalendarContract.Events.ORIGINAL_INSTANCE_TIME,
+            CalendarContract.Events.EXDATE,
         )
         val basicProjection = arrayOf(
             CalendarContract.Events._ID,
@@ -1031,6 +1136,9 @@ class CalendarRepository(private val context: Context) {
                                 originalInstanceTime = longOrNull(
                                     CalendarContract.Events.ORIGINAL_INSTANCE_TIME,
                                 ),
+                                exdate = stringOrNull(
+                                    CalendarContract.Events.EXDATE,
+                                )?.takeIf { it.isNotBlank() },
                             ),
                         )
                     }

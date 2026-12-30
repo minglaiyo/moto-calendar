@@ -7,6 +7,7 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.format.ResolverStyle
+import java.util.Locale
 
 /**
  * 一条可导入/导出的 ics 事件（VEVENT 的子集）。
@@ -43,6 +44,16 @@ data class IcsEvent(
      * 只作诊断提示，不参与生成（generate 不输出）。
      */
     val warnings: List<String> = emptyList(),
+    /**
+     * STATUS:CANCELLED。带 [recurrenceIdMillis] 的取消例外在解析/生成/
+     * 导出时转成主事件 EXDATE（见 [Ics.mergeCancelledExceptions]），
+     * 不作为正常事件出现；无 RECURRENCE-ID 的整条取消事件直接跳过。
+     */
+    val cancelled: Boolean = false,
+    /** 本地 Provider 行 id（导出时填），只用于派生稳定共享 UID，不序列化。 */
+    val localId: Long? = null,
+    /** 例外行指向的主事件本地行 id（导出时填），与主事件共用 UID。 */
+    val masterLocalId: Long? = null,
 )
 
 /**
@@ -103,7 +114,74 @@ object Ics {
             }
         }
         finishEvent()
-        return events
+        // STATUS:CANCELLED 的例外转主事件 EXDATE、整条取消跳过，
+        // 不把已取消的单次当正常事件交给导入/预览。
+        return mergeCancelledExceptions(events)
+    }
+
+    /**
+     * 把取消例外并入主事件 EXDATE 并移除取消行：
+     * - 带 RECURRENCE-ID 的取消例外：按例外行 original instance time
+     *   生成 EXDATE 值并入同 UID（或同 [IcsEvent.masterLocalId]）主事件；
+     *   找不到主事件的孤儿取消例外直接丢弃，不复活为正常事件。
+     * - 无 RECURRENCE-ID 的整条取消事件：跳过，其例外实例一并跳过。
+     * 解析、生成、导出共用，保证往返一致；重复调用幂等（EXDATE 去重）。
+     */
+    fun mergeCancelledExceptions(events: List<IcsEvent>): List<IcsEvent> {
+        if (events.none { it.cancelled }) return events
+        val cancelledMasters = events.filter {
+            it.cancelled && it.recurrenceIdMillis == null
+        }
+        val cancelledMasterUids = cancelledMasters.mapNotNull { it.uid }.toSet()
+        val cancelledMasterLocalIds = cancelledMasters.mapNotNull { it.localId }.toSet()
+        val result = events.filter { event ->
+            !event.cancelled &&
+                // 整条系列已取消时，其例外实例也不保留。
+                !(event.recurrenceIdMillis != null &&
+                    ((event.uid != null && event.uid in cancelledMasterUids) ||
+                        (event.masterLocalId != null &&
+                            event.masterLocalId in cancelledMasterLocalIds)))
+        }.toMutableList()
+        for (cancelled in events) {
+            val recurrenceId = cancelled.recurrenceIdMillis ?: continue
+            if (!cancelled.cancelled) continue
+            val masterIndex = result.indexOfFirst { candidate ->
+                candidate.recurrenceIdMillis == null &&
+                    ((cancelled.masterLocalId != null &&
+                        candidate.localId == cancelled.masterLocalId) ||
+                        (cancelled.uid != null && candidate.uid == cancelled.uid))
+            }
+            if (masterIndex < 0) continue
+            val master = result[masterIndex]
+            result[masterIndex] = master.copy(
+                exdate = mergeExdateValues(
+                    master.exdate,
+                    exdateToken(recurrenceId, master.allDay),
+                ),
+            )
+        }
+        return result
+    }
+
+    /** EXDATE 单值：全天用 VALUE=DATE 的日期形式，定时用 UTC 形式。 */
+    fun exdateToken(recurrenceIdMillis: Long, allDay: Boolean): String {
+        val instant = Instant.ofEpochMilli(recurrenceIdMillis)
+        return if (allDay) {
+            instant.atZone(ZoneOffset.UTC).toLocalDate().format(DATE_FORMAT)
+        } else {
+            UTC_FORMAT.format(instant)
+        }
+    }
+
+    /** EXDATE 值串合并：逗号分词、保序去重，全空返回 null。 */
+    fun mergeExdateValues(existing: String?, vararg additions: String?): String? {
+        val tokens = mutableListOf<String>()
+        for (value in listOf(existing) + additions.toList()) {
+            value?.split(',')?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.forEach { if (it !in tokens) tokens += it }
+        }
+        return tokens.joinToString(",").takeIf { it.isNotEmpty() }
     }
 
     private fun buildEvent(
@@ -112,8 +190,44 @@ object Ics {
     ): IcsEvent? {
         fun first(name: String): Pair<Map<String, String>, String>? = props[name]?.firstOrNull()
         val warnings = mutableListOf<String>()
-        val dtStart = first("DTSTART") ?: return null
-        val start = parseDateTime(dtStart.first, dtStart.second) ?: return null
+        val cancelled = first("STATUS")?.second?.trim()?.let {
+            it.equals("CANCELLED", ignoreCase = true) ||
+                it.equals("CANCELED", ignoreCase = true)
+        } == true
+        val dtStart = first("DTSTART")
+        val start = dtStart?.let { parseDateTime(it.first, it.second) }
+        if (start == null) {
+            // 无（可解析）DTSTART 的取消例外：只要 RECURRENCE-ID 可解析，
+            // 就合成占位事件交给 mergeCancelledExceptions 转 EXDATE；
+            // 其余无开始时间的事件跳过。
+            if (!cancelled) return null
+            val recurrenceProp = first("RECURRENCE-ID") ?: return null
+            val recurrence = parseDateTime(recurrenceProp.first, recurrenceProp.second)
+                ?: return null
+            val anchorZone = recurrence.zone ?: ZoneId.systemDefault()
+            val recurrenceMillis = if (recurrence.isDate) {
+                recurrence.value.toLocalDate().atStartOfDay(ZoneOffset.UTC)
+                    .toInstant().toEpochMilli()
+            } else {
+                recurrence.instant?.toEpochMilli()
+                    ?: recurrence.value.atZone(anchorZone).toInstant().toEpochMilli()
+            }
+            return IcsEvent(
+                uid = first("UID")?.second?.trim()?.takeIf { it.isNotEmpty() },
+                title = unescapeText(first("SUMMARY")?.second.orEmpty()),
+                allDay = recurrence.isDate,
+                start = recurrence.value,
+                end = if (recurrence.isDate) {
+                    recurrence.value.plusDays(1)
+                } else {
+                    recurrence.value.plusHours(1)
+                },
+                timeZoneId = if (recurrence.isDate) null else recurrence.zone?.id,
+                recurrenceIdMillis = recurrenceMillis,
+                warnings = listOfNotNull(recurrence.warning),
+                cancelled = true,
+            )
+        }
         start.warning?.let { warnings += it }
         val allDay = start.isDate
         val dtEndProp = first("DTEND")
@@ -168,6 +282,7 @@ object Ics {
             reminderMinutes = reminderMinutes.distinct().sorted(),
             recurrenceIdMillis = recurrenceIdMillis,
             warnings = warnings.distinct(),
+            cancelled = cancelled,
         )
     }
 
@@ -414,7 +529,13 @@ object Ics {
         return Triple(name, params, value)
     }
 
-    fun generate(events: List<IcsEvent>, nowMillis: Long = System.currentTimeMillis()): String {
+    fun generate(
+        inputEvents: List<IcsEvent>,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): String {
+        // 取消例外不单独导出，转主事件 EXDATE；整条取消不导出。
+        val events = mergeCancelledExceptions(inputEvents)
+        val uids = effectiveUids(events)
         val builder = StringBuilder()
         fun line(text: String) {
             builder.append(foldLine(text)).append("\r\n")
@@ -423,9 +544,11 @@ object Ics {
         line("VERSION:2.0")
         line("PRODID:-//minglaiyo//moto-calendar//CN")
         line("CALSCALE:GREGORIAN")
-        for (event in events) {
+        // 用到的每个 TZID 都写 VTIMEZONE，部分客户端没有它会读错时间。
+        for (vtimezoneLine in vtimezoneLines(events, nowMillis)) line(vtimezoneLine)
+        for ((index, event) in events.withIndex()) {
             line("BEGIN:VEVENT")
-            line("UID:${event.uid ?: generatedUid(event)}")
+            line("UID:${uids[index]}")
             line("DTSTAMP:${UTC_FORMAT.format(Instant.ofEpochMilli(nowMillis))}")
             if (event.allDay) {
                 line("DTSTART;VALUE=DATE:${event.start.toLocalDate().format(DATE_FORMAT)}")
@@ -480,6 +603,137 @@ object Ics {
         }
         line("END:VCALENDAR")
         return builder.toString()
+    }
+
+    /**
+     * 每条事件实际导出的 UID：例外行沿用主事件 UID（主事件在列表内时
+     * 以主事件为准，例外行自带的异 UID 不用）；本地无 UID 时用主事件
+     * 本地行 id 生成稳定 UID，例外行共用同一个；都无从关联时才按
+     * 内容哈希生成。
+     */
+    private fun effectiveUids(events: List<IcsEvent>): List<String> {
+        val masterByLocalId = events
+            .filter { it.localId != null && it.recurrenceIdMillis == null }
+            .associateBy { it.localId }
+        return events.map { event ->
+            val master = event.masterLocalId?.let { masterByLocalId[it] }
+            when {
+                master != null ->
+                    master.uid ?: derivedUid(master.localId) ?: generatedUid(master)
+                event.uid != null -> event.uid
+                event.masterLocalId != null -> derivedUid(event.masterLocalId)!!
+                event.localId != null -> derivedUid(event.localId)!!
+                else -> generatedUid(event)
+            }
+        }
+    }
+
+    private fun derivedUid(localId: Long?): String? =
+        localId?.let { "moto-event-$it@moto-calendar" }
+
+    /**
+     * 为事件用到的每个 TZID 生成 VTIMEZONE（UTC 除外）。
+     * 固定偏移/无未来转换规则的时区（如 Asia/Shanghai 现行 +08:00）
+     * 写单个 STANDARD；有夏令时规则的用 java.time ZoneRules 的
+     * transitionRules 生成 STANDARD/DAYLIGHT + 每年 RRULE
+     * （BYMONTH + BYDAY 序数，如 2SU / -1SU），DTSTART 取事件
+     * 最早年份前一年的转换墙钟（转换前偏移下），覆盖此后所有年份。
+     */
+    private fun vtimezoneLines(events: List<IcsEvent>, nowMillis: Long): List<String> {
+        val yearsByZone = mutableMapOf<ZoneId, MutableList<Int>>()
+        for (event in events) {
+            if (event.allDay) continue
+            val zone = parseZoneIdOrNull(event.timeZoneId) ?: ZoneId.systemDefault()
+            if (zone.id == "UTC" || zone.id == "Z") continue
+            yearsByZone.getOrPut(zone) { mutableListOf() } += event.start.year
+        }
+        val lines = mutableListOf<String>()
+        for ((zone, years) in yearsByZone) {
+            val sampleYear = ((years.minOrNull() ?: 1970) - 1).coerceAtLeast(1970)
+            val rules = zone.rules
+            lines += "BEGIN:VTIMEZONE"
+            lines += "TZID:${zone.id}"
+            if (rules.transitionRules.isEmpty()) {
+                val offset = rules.getOffset(LocalDateTime.of(sampleYear, 1, 1, 0, 0))
+                lines += "BEGIN:STANDARD"
+                lines += "DTSTART:${sampleYear}0101T000000"
+                lines += "TZOFFSETFROM:${formatOffset(offset)}"
+                lines += "TZOFFSETTO:${formatOffset(offset)}"
+                lines += "TZNAME:${escapeText(tzName(zone, Instant.ofEpochMilli(nowMillis), offset))}"
+                lines += "END:STANDARD"
+            } else {
+                for (rule in rules.transitionRules.sortedBy { it.month.value }) {
+                    val transition = rule.createTransition(sampleYear)
+                    lines += if (rule.offsetAfter.totalSeconds > rule.standardOffset.totalSeconds) {
+                        "BEGIN:DAYLIGHT"
+                    } else {
+                        "BEGIN:STANDARD"
+                    }
+                    lines += "DTSTART:${transition.dateTimeBefore.format(DATE_TIME_FORMAT)}"
+                    val dayOfWeek = rule.dayOfWeek
+                    val byDay = if (dayOfWeek != null) {
+                        val indicator = rule.dayOfMonthIndicator
+                        val ordinal = if (indicator > 0) {
+                            (indicator - 1) / 7 + 1
+                        } else {
+                            -((-indicator - 1) / 7 + 1)
+                        }
+                        "BYDAY=$ordinal${dayOfWeek.name.take(2)}"
+                    } else {
+                        "BYMONTHDAY=${rule.dayOfMonthIndicator}"
+                    }
+                    lines += "RRULE:FREQ=YEARLY;BYMONTH=${rule.month.value};$byDay"
+                    lines += "TZOFFSETFROM:${formatOffset(rule.offsetBefore)}"
+                    lines += "TZOFFSETTO:${formatOffset(rule.offsetAfter)}"
+                    lines += "TZNAME:${escapeText(
+                        tzName(
+                            zone,
+                            transition.instant.plusSeconds(86_400),
+                            rule.offsetAfter,
+                        ),
+                    )}"
+                    lines += if (rule.offsetAfter.totalSeconds > rule.standardOffset.totalSeconds) {
+                        "END:DAYLIGHT"
+                    } else {
+                        "END:STANDARD"
+                    }
+                }
+            }
+            lines += "END:VTIMEZONE"
+        }
+        return lines
+    }
+
+    /** 时区缩写（如 CST/EDT），取不到时用 UTC 偏移形式。 */
+    private fun tzName(zone: ZoneId, instant: Instant, offset: ZoneOffset): String =
+        try {
+            DateTimeFormatter.ofPattern("zzz", Locale.US)
+                .withZone(zone)
+                .format(instant)
+                .takeIf { it.isNotBlank() }
+                ?: "UTC${formatOffset(offset)}"
+        } catch (_: Exception) {
+            "UTC${formatOffset(offset)}"
+        }
+
+    /** ZoneOffset → RFC 5545 的 ±HHMM（带秒偏移再加 SS）。 */
+    private fun formatOffset(offset: ZoneOffset): String {
+        val totalSeconds = offset.totalSeconds
+        val sign = if (totalSeconds < 0) '-' else '+'
+        val abs = kotlin.math.abs(totalSeconds)
+        val base = String.format(
+            Locale.US,
+            "%c%02d%02d",
+            sign,
+            abs / 3600,
+            (abs % 3600) / 60,
+        )
+        val seconds = abs % 60
+        return if (seconds == 0) {
+            base
+        } else {
+            base + String.format(Locale.US, "%02d", seconds)
+        }
     }
 
     private fun generatedUid(event: IcsEvent): String {

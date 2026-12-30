@@ -181,6 +181,11 @@ object WidgetRenderer {
         val settings = SettingsStore.current(context)
         val today = LocalDate.now()
         val views = RemoteViews(context.packageName, R.layout.widget_root)
+        // 桌面可能复用已有视图：先清空容器再 addView，
+        // 否则新行追加在旧行后面，超出部分被裁掉、内容不更新。
+        // 本文件所有顶层 addView 都进 widget_container（行内 cell 进
+        // 每行新建的 widget_row，无需清理），清这一处即可。
+        views.removeAllViews(R.id.widget_container)
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -226,7 +231,7 @@ object WidgetRenderer {
         views.setTextViewText(R.id.widget_subtitle, subtitle(settings, today))
         val grid = CalendarDates.monthGrid(month, settings.firstDayOfWeek)
         val eventDates = repository.queryEvents(grid.first(), grid.last())
-            .flatMap { it.dates() }
+            .flatMap { it.dates(windowStart = grid.first(), windowEnd = grid.last()) }
             .toSet()
         val specialDates = specialOccurrences(context, grid.first(), grid.last())
             .map { it.date }
@@ -298,7 +303,9 @@ object WidgetRenderer {
         )
         views.setTextViewText(R.id.widget_subtitle, subtitle(settings, today))
         val events = repository.queryEvents(week.first(), week.last())
-        val eventDates = events.flatMap { it.dates() }.toSet()
+        val eventDates = events.flatMap {
+            it.dates(windowStart = week.first(), windowEnd = week.last())
+        }.toSet()
 
         val headerRow = RemoteViews(context.packageName, R.layout.widget_row)
         for (date in week) {
@@ -342,7 +349,9 @@ object WidgetRenderer {
         }
         views.addView(R.id.widget_container, dayRow)
 
-        val todayEvents = events.filter { today in it.dates() }
+        val todayEvents = events.filter {
+            today in it.dates(windowStart = today, windowEnd = today)
+        }
             .sortedWith(
                 compareByDescending<CalendarEvent> { it.allDay }
                     .thenBy { it.beginMillis },
@@ -385,7 +394,8 @@ object WidgetRenderer {
             )
         }
         for (event in events) {
-            val firstDate = event.dates().firstOrNull { !it.isBefore(today) } ?: continue
+            val firstDate = event.dates(windowStart = today, windowEnd = to)
+                .firstOrNull { !it.isBefore(today) } ?: continue
             entries += Triple(
                 eventSortMillis(event, firstDate),
                 1,
@@ -554,8 +564,10 @@ object WidgetRenderer {
         val eve = LunarCalendar.isEve(date)
         val festival = LunarCalendar.isFestival(lunar, eve)
         return when {
-            settings.showFestival && festival -> LunarCalendar.cellLabel(lunar, eve)
-            settings.showLunar -> LunarCalendar.cellLabel(lunar, eve)
+            settings.showFestival && festival ->
+                LunarCalendar.cellLabel(lunar, eve, settings.showFestival)
+            // 节日开关关时 cellLabel 不回节日名，只显示月名/农历日。
+            settings.showLunar -> LunarCalendar.cellLabel(lunar, eve, settings.showFestival)
             else -> ""
         }
     }

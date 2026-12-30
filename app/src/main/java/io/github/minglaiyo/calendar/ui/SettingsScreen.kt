@@ -1,6 +1,7 @@
 package io.github.minglaiyo.calendar.ui
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -64,10 +65,12 @@ import io.github.minglaiyo.calendar.domain.Ics
 import io.github.minglaiyo.calendar.domain.IcsEvent
 import io.github.minglaiyo.calendar.domain.LineEvents
 import io.github.minglaiyo.calendar.domain.NightMode
+import io.github.minglaiyo.calendar.domain.SpecialDay
 import io.github.minglaiyo.calendar.domain.firstDayLabel
 import io.github.minglaiyo.calendar.domain.reminderLabel
 import io.github.minglaiyo.calendar.reminder.SpecialDayReminder
 import io.github.minglaiyo.calendar.widget.WidgetUpdater
+import java.io.File
 import java.io.IOException
 import java.time.Instant
 import java.time.ZoneId
@@ -131,6 +134,9 @@ fun SettingsScreen(
     var lastHolidaySync by remember { mutableStateOf(HolidaySync.lastSyncMillis(context)) }
     // 本地备份恢复预览：确认后才覆盖设置与特殊日。
     var pendingBackup by remember { mutableStateOf<Backup.Content?>(null) }
+    // 上次恢复前的旧数据副本（可解码才算数）：存在时显示「撤销上次恢复」入口。
+    var hasRestoreUndo by remember { mutableStateOf(readRestoreUndo(context) != null) }
+    var showUndoRestoreConfirm by remember { mutableStateOf(false) }
     var choiceDialog by remember { mutableStateOf<String?>(null) }
     var widgetRefreshJob by remember { mutableStateOf<Job?>(null) }
 
@@ -403,7 +409,14 @@ fun SettingsScreen(
                         readIcsText(input)
                     } ?: throw IOException("无法打开文件")
                     val parsed = HolidayPack.parse(text) ?: return@withContext null
-                    if (HolidayPackStore.save(context, text, parsed)) parsed else null
+                    // 手动导入写 manual 键，联网同步盖不掉（见 HolidayPackStore）。
+                    val saved = HolidayPackStore.save(
+                        context,
+                        text,
+                        parsed,
+                        HolidayPackStore.Source.MANUAL,
+                    )
+                    if (saved) parsed else null
                 }
                 if (pack == null) {
                     Toast.makeText(
@@ -559,26 +572,11 @@ fun SettingsScreen(
         scope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    val specialRepository = SpecialDayRepository(context)
-                    // 覆盖前：留一份旧数据备份文件，并取消旧条目闹钟，
-                    // 防 id 复用时旧稍后提醒误发到新条目。
-                    val oldDays = specialRepository.load()
-                    runCatching {
-                        val backupFile = java.io.File(
-                            context.filesDir,
-                            "backup-before-restore.txt",
-                        )
-                        backupFile.writeText(
-                            Backup.encode(SettingsStore.current(context), oldDays),
-                        )
-                    }
-                    SpecialDayReminder.cancelAll(context, oldDays)
-                    SettingsStore.update(context) { content.settings }
-                    if (!specialRepository.replaceAll(content.specialDays)) {
-                        throw IOException("恢复落盘失败")
-                    }
-                    SpecialDayReminder.rescheduleAll(context)
+                    // 先把恢复前旧数据写成可撤销副本，写失败直接中止、不动现有数据；
+                    // 覆盖中途失败由 applyBackupContent 回滚设置+纪念日并重排闹钟。
+                    applyBackupContent(context, content, saveUndoCopy = true)
                 }
+                hasRestoreUndo = true
                 Toast.makeText(
                     context,
                     "已恢复设置与 ${content.specialDays.size} 条生日/纪念/倒计时/提醒",
@@ -590,8 +588,85 @@ fun SettingsScreen(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (_: RestoreUndoWriteException) {
+                Toast.makeText(
+                    context,
+                    "无法保存恢复前的旧数据副本，已中止恢复，未做任何修改",
+                    Toast.LENGTH_LONG,
+                ).show()
+            } catch (e: BackupRestoreException) {
+                // 回滚成功时副本已被清掉（恢复没发生）；回滚不完整时保留副本，
+                // 入口还在，用户可再点「撤销上次恢复」重试。
+                hasRestoreUndo = readRestoreUndo(context) != null
+                Toast.makeText(
+                    context,
+                    if (e.rolledBack) {
+                        "恢复失败，已回滚到恢复前的数据"
+                    } else {
+                        "恢复失败且回滚不完整，可用「撤销上次恢复」再试"
+                    },
+                    Toast.LENGTH_LONG,
+                ).show()
+                runCatching {
+                    onDataChanged()
+                    WidgetUpdater.refreshAll(context)
+                }
+            } catch (_: Exception) {
                 Toast.makeText(context, "恢复失败", Toast.LENGTH_LONG).show()
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    // 撤销上次恢复：把恢复前副本写回（设置+纪念日），重排闹钟，成功后清掉副本。
+    fun undoBackupRestore() {
+        showUndoRestoreConfirm = false
+        busy = true
+        scope.launch {
+            try {
+                val restored = withContext(Dispatchers.IO) {
+                    val content = readRestoreUndo(context) ?: return@withContext false
+                    // 撤销本身失败时 applyBackupContent 回滚到撤销前状态，副本保留可重试。
+                    applyBackupContent(context, content, saveUndoCopy = false)
+                    restoreUndoFile(context).delete()
+                    true
+                }
+                if (restored) {
+                    // 副本删除失败时入口保留，不假装已清掉。
+                    hasRestoreUndo = readRestoreUndo(context) != null
+                    Toast.makeText(context, "已撤销上次恢复", Toast.LENGTH_LONG).show()
+                    runCatching {
+                        onDataChanged()
+                        WidgetUpdater.refreshAll(context)
+                    }
+                } else {
+                    hasRestoreUndo = false
+                    Toast.makeText(
+                        context,
+                        "恢复前副本已损坏或不存在，无法撤销",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: BackupRestoreException) {
+                hasRestoreUndo = readRestoreUndo(context) != null
+                Toast.makeText(
+                    context,
+                    if (e.rolledBack) {
+                        "撤销失败，已保留当前数据，可再试"
+                    } else {
+                        "撤销失败且回滚不完整，可再点「撤销上次恢复」重试"
+                    },
+                    Toast.LENGTH_LONG,
+                ).show()
+                runCatching {
+                    onDataChanged()
+                    WidgetUpdater.refreshAll(context)
+                }
+            } catch (_: Exception) {
+                Toast.makeText(context, "撤销失败", Toast.LENGTH_LONG).show()
             } finally {
                 busy = false
             }
@@ -948,6 +1023,16 @@ fun SettingsScreen(
                             shape = RoundedCornerShape(percent = 50),
                         ) { Text("恢复备份") }
                     }
+                    // 恢复前旧数据副本还在时才显示，撤销后入口消失。
+                    if (hasRestoreUndo) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            OutlinedButton(
+                                onClick = { showUndoRestoreConfirm = true },
+                                enabled = !busy,
+                                shape = RoundedCornerShape(percent = 50),
+                            ) { Text("撤销上次恢复") }
+                        }
+                    }
                 }
                 SettingsCard(title = "关于") {
                     SettingsInfoRow(label = "应用", value = appName)
@@ -1171,6 +1256,25 @@ fun SettingsScreen(
         }
     }
 
+    if (showUndoRestoreConfirm) {
+        CalendarBottomSheet(
+            title = "撤销上次恢复",
+            onDismiss = { showUndoRestoreConfirm = false },
+        ) {
+            Text(
+                "将回到上次恢复之前的设置与生日/纪念/倒计时/提醒，" +
+                    "恢复之后的新增与修改会被覆盖（系统事件不受影响）。",
+                fontSize = 14.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            SheetActionRow(
+                onCancel = { showUndoRestoreConfirm = false },
+                onConfirm = { undoBackupRestore() },
+                confirmLabel = "撤销恢复",
+            )
+        }
+    }
+
     if (showSpecialTimePicker) {
         val pickerState = rememberTimePickerState(
             initialHour = settings.specialRemindMinuteOfDay / 60,
@@ -1197,5 +1301,91 @@ fun SettingsScreen(
                 },
             )
         }
+    }
+}
+
+// ---- 备份恢复安全网 ----
+
+/** 恢复前旧数据副本写不进去：恢复尚未开始，现有数据原样未动。 */
+private class RestoreUndoWriteException(cause: Throwable) : Exception(cause)
+
+/** 覆盖中途失败：[rolledBack] 为 true 表示已完整回到操作前数据。 */
+private class BackupRestoreException(cause: Throwable, val rolledBack: Boolean) :
+    Exception(cause)
+
+private fun restoreUndoFile(context: Context): File =
+    File(context.filesDir, "backup-before-restore.txt")
+
+/** 读恢复前副本并严格解码；不存在/损坏返回 null（入口据此隐藏）。 */
+private fun readRestoreUndo(context: Context): Backup.Content? = runCatching {
+    val file = restoreUndoFile(context)
+    if (!file.isFile) null else Backup.decode(file.readText())
+}.getOrNull()
+
+/**
+ * 把操作前数据写成可撤销副本：先写临时文件并回读校验可解码，
+ * 再改名替换旧副本，任一步失败抛 [RestoreUndoWriteException]，
+ * 调用方据此中止恢复，旧副本也不会被写坏一半。
+ */
+private fun writeRestoreUndo(
+    context: Context,
+    settings: AppSettings,
+    days: List<SpecialDay>,
+) {
+    val target = restoreUndoFile(context)
+    val temp = File(context.filesDir, "backup-before-restore.txt.tmp")
+    try {
+        temp.writeText(Backup.encode(settings, days))
+        if (Backup.decode(temp.readText()) == null) {
+            throw IOException("恢复前副本校验失败")
+        }
+        if (!temp.renameTo(target)) throw IOException("恢复前副本落盘失败")
+    } catch (e: Exception) {
+        runCatching { temp.delete() }
+        throw RestoreUndoWriteException(e)
+    }
+}
+
+/**
+ * 把一份备份内容写进设置+纪念日并重排闹钟（恢复与撤销共用），须在后台线程调用。
+ * [saveUndoCopy] 为 true 时先留操作前副本，写失败抛 [RestoreUndoWriteException]
+ * 且不动任何数据；覆盖任一步失败则回滚设置+纪念日、重排闹钟，
+ * 不停在半恢复状态，再抛 [BackupRestoreException]。
+ * 完整回滚后清掉刚写的副本（恢复没发生，入口不该留着）；
+ * 回滚不完整则保留副本，用户可从「撤销上次恢复」重试。
+ */
+private fun applyBackupContent(
+    context: Context,
+    content: Backup.Content,
+    saveUndoCopy: Boolean,
+) {
+    val repository = SpecialDayRepository(context)
+    val oldSettings = SettingsStore.current(context)
+    val oldDays = repository.load()
+    if (saveUndoCopy) writeRestoreUndo(context, oldSettings, oldDays)
+    try {
+        // 取消旧条目闹钟，防 id 复用时旧稍后提醒误发到新条目。
+        SpecialDayReminder.cancelAll(context, oldDays)
+        SettingsStore.update(context) { content.settings }
+        if (!repository.replaceAll(content.specialDays)) {
+            throw IOException("恢复落盘失败")
+        }
+        SpecialDayReminder.rescheduleAll(context)
+    } catch (e: Exception) {
+        var rolledBack = true
+        // 先撤掉新条目可能已排的闹钟，再把设置与纪念日写回操作前。
+        runCatching { SpecialDayReminder.cancelAll(context, content.specialDays) }
+        runCatching { SettingsStore.update(context) { oldSettings } }
+            .onFailure { rolledBack = false }
+        if (!runCatching { repository.replaceAll(oldDays) }.getOrDefault(false)) {
+            rolledBack = false
+        }
+        // 无论回滚是否完整都按仓库现状重排闹钟，不留无闹钟/错闹钟状态。
+        runCatching { SpecialDayReminder.rescheduleAll(context) }
+            .onFailure { rolledBack = false }
+        if (rolledBack && saveUndoCopy) {
+            runCatching { restoreUndoFile(context).delete() }
+        }
+        throw BackupRestoreException(e, rolledBack)
     }
 }

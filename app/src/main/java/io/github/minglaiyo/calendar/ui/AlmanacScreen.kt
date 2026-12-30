@@ -287,7 +287,8 @@ private fun AlmanacPage(
             AlmanacInfoRow("相冲岁煞", "${day.chong} · ${day.sha}")
             AlmanacInfoRow("胎神占方", taishenOf(date))
             AlmanacInfoRow("喜神方位", day.xishen)
-            AlmanacInfoRow("生肖纳音", "属${day.zodiac} · ${day.nayin}")
+            AlmanacInfoRow("生肖", "属${day.zodiac}")
+            AlmanacInfoRow("纳音", "年柱${day.yearNayin} · 日柱${day.dayNayin}")
             AlmanacInfoRow(
                 "建除黄黑",
                 "${day.jianchu}日 · ${day.huanghei}${if (day.isHuangdao) "黄道" else "黑道"}",

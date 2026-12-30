@@ -25,7 +25,9 @@ class AlmanacTest {
         assertEquals("丙午", day.yearPillar)
         assertEquals("庚子", day.monthPillar)
         assertEquals("马", day.zodiac)
-        assertEquals("山头火", day.nayin)
+        // 年柱丙午纳音天河水、日柱乙亥纳音山头火，两者分开标。
+        assertEquals("天河水", day.yearNayin)
+        assertEquals("山头火", day.dayNayin)
         assertEquals("闭", day.jianchu)
         assertEquals("朱雀", day.huanghei)
         assertFalse(day.isHuangdao)

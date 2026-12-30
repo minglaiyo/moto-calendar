@@ -83,7 +83,10 @@ object Almanac {
         val monthPillar: String,
         val dayPillar: String,
         val zodiac: String,
-        val nayin: String,
+        /** 年柱纳音（如丙午年天河水），与生肖同属年柱。 */
+        val yearNayin: String,
+        /** 日柱纳音（如庚午日路旁土），与年柱纳音不可混标。 */
+        val dayNayin: String,
         val jianchu: String,
         val huanghei: String,
         val isHuangdao: Boolean,
@@ -152,7 +155,8 @@ object Almanac {
             monthPillar = stems[monthStem] + branches[monthBranch],
             dayPillar = stems[dayStem] + branches[dayBranch],
             zodiac = zodiacs[yearBranch],
-            nayin = nayin[dayIndex / 2],
+            yearNayin = nayin[yearIndex / 2],
+            dayNayin = nayin[dayIndex / 2],
             jianchu = jianchuNames[jianchuIndex],
             huanghei = huanghei,
             isHuangdao = huanghei in huangdao,

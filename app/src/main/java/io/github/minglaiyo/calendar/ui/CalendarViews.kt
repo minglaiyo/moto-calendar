@@ -214,18 +214,13 @@ private fun MiniMonth(
     val dark = LocalIsDark.current
     val festivalColor = if (dark) CalendarColors.festivalDark else CalendarColors.festival
     val isCurrentMonth = todayDay > 0
-    val isSelectedMonth = selectedDay > 0
     val sectionShape = RoundedCornerShape(20.dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(sectionShape)
             .background(
-                if (isSelectedMonth) {
-                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerLow
-                },
+                MaterialTheme.colorScheme.surfaceContainerLow,
                 sectionShape,
             )
             .padding(horizontal = 10.dp, vertical = 10.dp),
@@ -251,19 +246,6 @@ private fun MiniMonth(
                     MaterialTheme.colorScheme.onSurface
                 },
             )
-            if (isCurrentMonth) {
-                Text(
-                    text = "本月",
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier
-                        .padding(start = 5.dp)
-                        .clip(RoundedCornerShape(percent = 50))
-                        .background(MaterialTheme.colorScheme.primaryContainer)
-                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                )
-            }
         }
         Row(modifier = Modifier.fillMaxWidth()) {
             for (dayOfWeek in CalendarDates.weekdayHeader(firstDayOfWeek)) {
@@ -305,7 +287,7 @@ private fun MiniMonth(
                             .height(30.dp)
                             .clip(shape)
                             .then(
-                                if (isSelected) {
+                                if (isSelected && !isToday) {
                                     Modifier.border(
                                         1.dp,
                                         if (dark) {

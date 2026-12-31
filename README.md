@@ -55,4 +55,4 @@ CI（GitHub Actions）跑单元测试、lint 与双 flavor 构建；Release work
 
 ## 许可证
 
-本仓库代码为自有代码，未附带开源许可证，保留所有权利。项目不包含 Motorola / 联想的图标、图片、黄历库等任何资产；布局与交互思路借鉴原版，农历与黄历算法为本地实现。节假日数据来自国务院公开通知，联网版数据源为公开项目 holiday-cn。今日月相 / 中文文字时钟 / 重要日子小部件借鉴 AviumUI MoonWidget、重复事件仅此次编辑与删除借鉴 AviumCalendar，均为 Apache-2.0，相关代码保留版权与许可证声明。
+本项目以 [MIT 许可证](LICENSE) 开源。项目不包含 Motorola / 联想的图标、图片、黄历库等任何资产；布局与交互思路借鉴原版，农历与黄历算法为本地实现。节假日数据来自国务院公开通知，联网版数据源为公开项目 holiday-cn。今日月相 / 中文文字时钟 / 重要日子小部件借鉴 AviumUI MoonWidget、重复事件仅此次编辑与删除借鉴 AviumCalendar，均为 Apache-2.0，相关代码保留版权与许可证声明。
